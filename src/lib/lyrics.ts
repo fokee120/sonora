@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import {dbService} from './db.js';
+import {LOCAL_ONLY} from './localOnly.js';
 import type {Track} from '../types/index.js';
 export type SongLyrics={plain:string;lines:{time:number;text:string}[]};
 export function parseLyrics(text:string):SongLyrics{const lines:SongLyrics['lines']=[];for(const row of text.split(/\r?\n/)){const stamps=[...row.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)],words=row.replace(/\[[^\]]*\]/g,'').trim();for(const stamp of stamps)lines.push({time:Number(stamp[1])*60+Number(stamp[2]),text:words});}lines.sort((a,b)=>a.time-b.time);return {plain:lines.length?lines.map(l=>l.text).join('\n'):text,lines};}
@@ -14,11 +15,14 @@ export async function ensureSongLyrics(track:Track):Promise<SongLyrics|null>{
  if(saved?.providers===2&&Date.now()-saved.at<86400000)return null;
  if(!navigator.onLine)return null;
  let task=pending.get(track.id);if(!task){task=(async()=>{
-  const query=new URLSearchParams({title:track.title,artist:track.artist,album:track.album||'',duration:String(track.duration||0)});
+  let text:string|null;
+  if(LOCAL_ONLY){const {fetchLyricsDirect}=await import('./innertube/providers.js');text=await fetchLyricsDirect(track.title,track.artist,track.album||'',track.duration||0);}
+  else{const query=new URLSearchParams({title:track.title,artist:track.artist,album:track.album||'',duration:String(track.duration||0)});
   const response=await fetch('/api/lyrics?'+query,{signal:AbortSignal.timeout(8500),cache:'no-store'});
   if(!response.ok&&response.status!==404)throw Error('Lyrics unavailable');
-  const data=response.status===404?null:await response.json(),value=data?.text?.trim()?parseLyrics(data.text):null;
-  await dbService.setSetting(key,{value,at:Date.now()});return value;
+  const data=response.status===404?null:await response.json();text=data?.text?.trim()?data.text:null;}
+  const value=text?.trim()?parseLyrics(text):null;
+  await dbService.setSetting(key,{value,at:Date.now(),providers:2});return value;
  })().finally(()=>pending.delete(track.id));pending.set(track.id,task);}return task;
 }
 export function useSongLyrics(track:Track|null,enabled:boolean){const [state,setState]=useState<{id:string;value:SongLyrics|null}|null>(null);

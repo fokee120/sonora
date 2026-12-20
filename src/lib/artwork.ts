@@ -1,4 +1,5 @@
 import { getDB, dbService } from './db.js';
+import { LOCAL_ONLY } from './localOnly.js';
 import type { Track } from '../types/index.js';
 
 export function highQualityArtwork(url?: string): string {
@@ -26,9 +27,24 @@ export function rowThumbnailArtwork(url: string): string {
 }
 
 function artworkFetchUrl(url: string) {
+  if (LOCAL_ONLY) return url; // fetched via CapacitorHttp below, no CORS proxy
   const host = new URL(url, location.href).hostname;
   return /^((?:lh\d+|yt3)\.googleusercontent\.com|yt3\.ggpht\.com|i\.ytimg\.com)$/.test(host)
     ? `/api/artwork?url=${encodeURIComponent(url)}` : url;
+}
+
+async function fetchArtworkBlob(url: string): Promise<Blob | null> {
+  if (LOCAL_ONLY) {
+    const { httpRequest } = await import('./innertube/transport.js');
+    const result = await httpRequest<Blob>({ url, responseType: 'blob', timeoutMs: 12000 });
+    if (result.status < 200 || result.status >= 300) return null;
+    const type = result.headers['Content-Type'] || result.headers['content-type'] || '';
+    if (!type.startsWith('image/')) return null;
+    return result.data.type ? result.data : new Blob([result.data], { type });
+  }
+  const response = await fetch(artworkFetchUrl(url), { signal: AbortSignal.timeout(12000) });
+  if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) return null;
+  return response.blob();
 }
 
 const pending = new Map<string, { source: string; task: Promise<Blob | null> }>();
@@ -58,9 +74,8 @@ export function cacheArtwork(track: Pick<Track, 'id' | 'artworkUrl'>, original =
     if ((previous?.bytes?.byteLength || previous?.blob?.size) && previous?.sourceUrl === source) return readArtwork(track.id);
     for (const url of [...new Set([source, track.artworkUrl!])]) {
       try {
-        const response = await fetch(artworkFetchUrl(url), { signal: AbortSignal.timeout(12000) });
-        if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) continue;
-        const blob = await response.blob();
+        const blob = await fetchArtworkBlob(url);
+        if (!blob) continue;
         if (!blob.size || blob.size > 8 * 1024 * 1024) continue;
         // Decode before storing: a 200 response may still be an error image/page.
         const image = new Image(), objectUrl = URL.createObjectURL(blob);

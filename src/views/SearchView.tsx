@@ -1,6 +1,7 @@
 import { GothamScene } from '../components/common/Gotham.js';
 import { audioCache } from '../lib/offline/AudioCache.js';
-import {ytmSongToTrack} from '../lib/ytmusic/youtubeMusic.js';
+import {ytmSongToTrack, searchYoutubeVideos} from '../lib/ytmusic/youtubeMusic.js';
+import {LOCAL_ONLY} from '../lib/localOnly.js';
 import {useCloudAccount} from '../lib/cloudAccount.js';
 import {SocialProfile} from '../components/settings/SocialProfile.js';
 import type { Track } from '../types/index.js';
@@ -185,7 +186,7 @@ export const SearchView: React.FC = () => {
     if(podcastSearch||!youtube||peopleMode||saved||!isOnline||route.type!=='search')return;
     const controller=new AbortController();setVideos([]);setError('');setVideoLoading(!!query.trim());
     if(!query.trim())return;
-    const timer=setTimeout(()=>{fetch('/api/youtube/search?q='+encodeURIComponent(query.trim()),{signal:controller.signal}).then(async r=>{const data=await r.json();if(!r.ok)throw Error(data.error||'YouTube search failed.');return data;}).then(data=>{if(controller.signal.aborted)return;const tracks=(data.songs||[]).map(ytmSongToTrack);setVideos(tracks);audioCache.enqueueSearch(tracks,controller.signal);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setVideoLoading(false);});},350);
+    const timer=setTimeout(()=>{searchYoutubeVideos(query.trim(),controller.signal).then(tracks=>{if(controller.signal.aborted)return;setVideos(tracks);if(!LOCAL_ONLY)audioCache.enqueueSearch(tracks,controller.signal);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setVideoLoading(false);});},350);
     return()=>{clearTimeout(timer);controller.abort();};
   },[podcastSearch,youtube,peopleMode,saved,isOnline,route.type,query,retry]);
   useEffect(() => {
@@ -238,7 +239,7 @@ export const SearchView: React.FC = () => {
       <button aria-pressed={!saved && !peopleMode && !youtube} onClick={() => { setYoutube(false); setSaved(false); setPeopleMode(false); }}>YT Music</button>
       <button aria-pressed={youtube && !saved && !peopleMode} onClick={() => { setYoutube(true); setSaved(false); setPeopleMode(false); setKind('songs'); setError(''); }}>YouTube</button>
       <button aria-pressed={saved && !peopleMode} onClick={() => { setSaved(true); setYoutube(false); setPeopleMode(false); }}>Saved songs</button>
-      <button aria-pressed={peopleMode} onClick={() => { setPeopleMode(true); setYoutube(false); setPersonId(''); }}>People</button>
+      {!LOCAL_ONLY && <button aria-pressed={peopleMode} onClick={() => { setPeopleMode(true); setYoutube(false); setPersonId(''); }}>People</button>}
     </div>
   );
   const categoryTabs = (

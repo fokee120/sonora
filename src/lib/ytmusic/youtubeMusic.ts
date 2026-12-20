@@ -7,6 +7,7 @@
  */
 
 import { Track } from '../../types/index.js';
+import { LOCAL_ONLY } from '../localOnly.js';
 
 export type YtmFilter = 'songs' | 'videos' | 'albums' | 'artists';
 
@@ -63,6 +64,11 @@ export async function searchYoutubeMusic(
   filter: YtmFilter = 'songs',
   signal?: AbortSignal
 ): Promise<Track[]> {
+  if (LOCAL_ONLY) {
+    const { youtubeMusicClient } = await import('../innertube/client.js');
+    const result = await youtubeMusicClient.search(query, filter, signal);
+    return result.songs.map(ytmSongToTrack);
+  }
   const params = new URLSearchParams({ q: query, filter });
   const res = await fetch(`/api/ytmusic/search?${params.toString()}`, { signal });
 
@@ -83,6 +89,10 @@ export async function searchYoutubeMusic(
 
 export async function fetchYoutubeTrack(videoId: string, signal?: AbortSignal): Promise<Track> {
   if (!/^[\w-]{11}$/.test(videoId)) throw new Error('Invalid YouTube video ID.');
+  if (LOCAL_ONLY) {
+    const { youtubeMusicClient } = await import('../innertube/client.js');
+    return ytmSongToTrack(await youtubeMusicClient.getTrack(videoId, signal));
+  }
   const res = await fetch(`/api/ytmusic/track/${encodeURIComponent(videoId)}`, { signal });
   if (!res.ok) {
     const data = await res.json().catch(() => null);
@@ -169,6 +179,7 @@ export interface YtmStatus {
 }
 
 export async function fetchYoutubeMusicStatus(signal?: AbortSignal): Promise<YtmStatus | null> {
+  if (LOCAL_ONLY) return null; // No server to report status; card is hidden.
   try {
     const res = await fetch('/api/ytmusic/status', { signal });
     if (!res.ok) return null;
@@ -204,6 +215,7 @@ export interface DownloaderTestResult {
 }
 
 export async function testAudioBackend(): Promise<DownloaderTestResult> {
+  if (LOCAL_ONLY) throw new Error('No audio backend in the local-only app.');
   const data = await audioBackendRequest('/api/ytmusic/audio-backend-test');
   if (typeof data.ok !== 'boolean' || typeof data.message !== 'string') {
     throw new Error('Sonora returned an invalid audio backend test response.');
@@ -213,7 +225,20 @@ export async function testAudioBackend(): Promise<DownloaderTestResult> {
 
 export async function fetchYoutubeRadio(videoId:string,signal?:AbortSignal):Promise<Track[]> {
  if(!/^[\w-]{11}$/.test(videoId))return [];
+ if(LOCAL_ONLY){const {youtubeMusicClient}=await import('../innertube/client.js');return (await youtubeMusicClient.radio(videoId,signal)).map(ytmSongToTrack);}
  const response=await fetch('/api/ytmusic/radio/'+encodeURIComponent(videoId),{signal});
  if(!response.ok)throw new Error('YouTube Music radio is unavailable');
  const data=await response.json();return (Array.isArray(data.songs)?data.songs:[]).map(ytmSongToTrack);
+}
+
+/** Plain YouTube video search (server scrape, or client-side in local-only). */
+export async function searchYoutubeVideos(query: string, signal?: AbortSignal): Promise<Track[]> {
+  if (LOCAL_ONLY) {
+    const { searchYoutubeVideos: search } = await import('../innertube/youtubeSearch.js');
+    return (await search(query, signal)).map(ytmSongToTrack);
+  }
+  const response = await fetch('/api/youtube/search?q=' + encodeURIComponent(query), { signal });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(data?.error || 'YouTube search failed.');
+  return (data.songs || []).map(ytmSongToTrack);
 }

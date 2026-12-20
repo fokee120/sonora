@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { PodcastShow, Track } from '../types/index.js';
 import { getDB } from './db.js';
+import { LOCAL_ONLY } from './localOnly.js';
 
 const followedKey = 'podcasts:followed';
 const followedChanged = 'sonora:podcasts-followed';
@@ -39,11 +40,19 @@ async function requestPodcast<T>(path: string, signal?: AbortSignal): Promise<T>
 }
 
 export async function fetchPodcastEpisodes(showId: string, signal?: AbortSignal): Promise<Track[]> {
+  if (LOCAL_ONLY) {
+    const { fetchPodcastEpisodesDirect } = await import('./innertube/providers.js');
+    return fetchPodcastEpisodesDirect(showId, signal);
+  }
   const data = await requestPodcast<{ episodes: Track[] }>(encodeURIComponent(showId), signal);
   return data.episodes.map(episode => ({ ...episode, podcastShowId: showId }));
 }
 
 export async function searchPodcasts(query: string, signal?: AbortSignal): Promise<PodcastShow[]> {
+  if (LOCAL_ONLY) {
+    const { searchPodcastsDirect } = await import('./innertube/providers.js');
+    return searchPodcastsDirect(query, signal);
+  }
   return (await requestPodcast<{ shows: PodcastShow[] }>('search?' + new URLSearchParams({ q: query }), signal)).shows;
 }
 

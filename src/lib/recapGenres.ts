@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { dbService } from './db.js';
+import { LOCAL_ONLY } from './localOnly.js';
 import type { Track } from '../types/index.js';
 import type { PlayEntry } from './recap.js';
 
@@ -11,6 +12,19 @@ async function fetchGenres(tracks: Track[]) {
   const fresh = tracks.filter(track => !pending.has(track.id));
   if (fresh.length) {
     const request = (async () => {
+      if (LOCAL_ONLY) {
+        const { findGenreDirect } = await import('./innertube/providers.js');
+        const data = await Promise.all(fresh.map(async track => {
+          try { return { id: track.id, genre: await findGenreDirect(track.title, track.artist) }; }
+          catch { return null; }
+        }));
+        await Promise.all(fresh.map(track => {
+          const result = data.find(item => item?.id === track.id);
+          if (!result) return;
+          return dbService.setSetting(key(track.id), { genre: result.genre, expires: Date.now() + (result.genre ? 30 : 1) * 86_400_000 });
+        }));
+        return;
+      }
       const response = await fetch('/api/catalog/genres', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(20_000),
         body: JSON.stringify({ songs: fresh.map(({id, title, artist}) => ({id, title, artist})) }),

@@ -153,6 +153,15 @@ export function parseYtmPlaylistResponse(data: any, sourceId: string): ImportedP
 export async function fetchImportedPlaylist(
   parsed: ParsedPlaylistUrl
 ): Promise<ImportedPlaylist> {
+  const { LOCAL_ONLY } = await import('./localOnly.js');
+  if (LOCAL_ONLY) {
+    if (parsed.source === 'spotify') {
+      throw new Error('Spotify import needs the Sonora server. Import a playlist file instead.');
+    }
+    const { fetchPlaylistPages } = await import('./innertube/client.js');
+    const { title, pages } = await fetchPlaylistPages(parsed.id);
+    return { ...parseYtmPlaylistResponse(pages, parsed.id), title };
+  }
   const endpoint = parsed.source === 'spotify' ? '/api/import/spotify' : '/api/import/ytmusic';
   const res = await fetch(endpoint, {
     method: 'POST',

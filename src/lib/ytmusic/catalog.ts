@@ -2,6 +2,7 @@ import { dbService, getDB } from '../db.js';
 import { ytmSongToTrack, type YtmSongDto } from './youtubeMusic.js';
 import type { Track, ViewRoute, Album } from '../../types/index.js';
 import { foldMusicName as fold } from './recordingIdentity.js';
+import { LOCAL_ONLY } from '../localOnly.js';
 export type CatalogArtist={browseId:string;name:string;artworkUrl?:string};
 export type CatalogAlbum={browseId:string;title:string;artist:string;artistId?:string;artworkUrl?:string;year?:number;kind?:string};
 export type CatalogPage={browseId:string;kind:'artist'|'album';title:string;artist:string;artistId?:string;year?:number;description?:string;artworkUrl?:string;songs:YtmSongDto[];albums:CatalogAlbum[];continuation?:string;offline?:boolean};
@@ -18,6 +19,7 @@ export const albumRoute = (track: Pick<Track, 'album' | 'albumArtist' | 'artist'
   };
 };
 export async function searchCatalog(query:string,filter:'artists'|'albums',signal?:AbortSignal):Promise<{artists:CatalogArtist[];albums:CatalogAlbum[]}>{
+ if(LOCAL_ONLY){const {youtubeMusicClient}=await import('../innertube/client.js');const result=await youtubeMusicClient.search(query,filter,signal);return {artists:result.artists??[],albums:result.albums??[]};}
  const r=await fetch('/api/ytmusic/search?'+new URLSearchParams({q:query,filter}),{signal});
  const data=await r.json().catch(()=>null);if(!r.ok||!data)throw Error(data?.details||data?.error||'Couldn’t search the catalog. Try again.');
  return {artists:Array.isArray(data.artists)?data.artists:[],albums:Array.isArray(data.albums)?data.albums:[]};
@@ -226,10 +228,17 @@ export async function getCatalogPage(id: string, signal?: AbortSignal, continuat
     throw Error('Connect to load this page for the first time.');
   }
   try {
-    const suffix = continuation ? '?' + new URLSearchParams({ continuation }) : '';
-    const response = await fetch('/api/ytmusic/browse/' + encodeURIComponent(id) + suffix, { signal });
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data?.browseId || !Array.isArray(data.songs) || !Array.isArray(data.albums)) {
+    let data: any;
+    if (LOCAL_ONLY) {
+      const { youtubeMusicClient } = await import('../innertube/client.js');
+      data = await youtubeMusicClient.browse(id, continuation, signal);
+    } else {
+      const suffix = continuation ? '?' + new URLSearchParams({ continuation }) : '';
+      const response = await fetch('/api/ytmusic/browse/' + encodeURIComponent(id) + suffix, { signal });
+      data = await response.json().catch(() => null);
+      if (!response.ok) throw Error(data?.details || data?.error || 'Couldn’t load this catalog page.');
+    }
+    if (!data?.browseId || !Array.isArray(data.songs) || !Array.isArray(data.albums)) {
       throw Error(data?.details || data?.error || 'Couldn’t load this catalog page.');
     }
     if (isMissingAlbumTracks(id, continuation, data)) {
