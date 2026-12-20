@@ -21,3 +21,13 @@ ios/App/App/capacitor.config.json
 ios/App/Pods/
 ios/DerivedData/
 *.xcworkspace/xcuserdata/
+
+# iOS release artifacts (hosted on GitHub Releases, never committed)
+*.ipa
+*.xcarchive
+Payload/
+# Xcode user state
+xcuserdata/
+*.xcuserstate
+# NOTE: source.json at the repo root IS committed on purpose (mirror of
+# the Release asset). Do not ignore it.

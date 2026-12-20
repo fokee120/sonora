@@ -1,0 +1,442 @@
+name: iOS IPA
+
+# Builds an UNSIGNED Sonora IPA on a pinned macOS 26 runner and, for version
+# tags, publishes it as a GitHub Release together with the AltStore/SideStore
+# source.json. SideStore re-signs the IPA on-device with Dhualfiqar's Apple
+# ID, so this workflow needs no signing secrets at all.
+#
+# Triggers:
+#   * push to ios-ipa      -> test build, IPA kept as a workflow artifact
+#   * push tag vX.Y.Z      -> release build, IPA + source.json on the Release
+#   * manual dispatch      -> test build (optional version override)
+#
+# Version scheme:
+#   * marketing version = tag (v1.2.3 -> 1.2.3), else package.json version
+#     (1.0.0), else the dispatch override. A 0.0.0 package.json would fall
+#     back to 1.0.0 with a warning (kept as a guard).
+#   * build number (CFBundleVersion / buildVersion) = github.run_number,
+#     which increases monotonically for this workflow. A re-run of the same
+#     run keeps the same build number; dispatch a fresh run (or cut a new
+#     tag) when SideStore must see a newer build.
+
+# Quoted so YAML 1.1 parsers do not read the key as boolean true.
+"on":
+  push:
+    branches: [ios-ipa]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version_override:
+        description: "Marketing version override (X.Y.Z). Empty = package.json."
+        required: false
+        type: string
+
+# contents: write is only for publishing the Release and committing the
+# regenerated source.json back to the source branch. No other secrets.
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  # Never cancel a tagged release build halfway; branch builds may cancel.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  BUNDLE_ID: com.fokee120.sonora
+  # Branch that receives the committed source.json copy after a release.
+  # Change to main once ios-ipa is merged and deleted.
+  SOURCE_COMMIT_BRANCH: ios-ipa
+  VITE_SONORA_HIDE_COMICS: "true"
+  VITE_SONORA_LOCAL_ONLY: "true"
+
+jobs:
+  build-ipa:
+    name: Build unsigned IPA
+    # Pinned on purpose: the floating latest label moves. macos-26 carries Xcode 26.x
+    # (26.6 default at time of writing), which Capacitor 8 requires (26.0+).
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          # Prefer the newest known 26.x bundle; fall back to the image
+          # default with a warning instead of breaking when the image rotates.
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          else
+            echo "::warning::Xcode_26.6.app not on this image; using the runner default Xcode"
+          fi
+          xcodebuild -version
+          XCODE_MAJOR="$(xcodebuild -version | awk 'NR == 1 { print $2 }' | cut -d. -f1)"
+          if [ "$XCODE_MAJOR" -lt 26 ]; then
+            echo "::error::Capacitor 8 needs Xcode 26+, found major version $XCODE_MAJOR"
+            exit 1
+          fi
+
+      # Node 22 matches the existing Checks workflow (ci.yml) and Capacitor 8.
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Resolve version and build number
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -n "$VERSION_OVERRIDE" ]; then
+            VERSION="$VERSION_OVERRIDE"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            VERSION="${REF_NAME#v}"
+          else
+            VERSION="$(node -p "require('./package.json').version")"
+          fi
+          if [ "$VERSION" = "0.0.0" ]; then
+            echo "::warning::package.json version is 0.0.0; using 1.0.0. "
+            VERSION="1.0.0"
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Marketing version must be X.Y.Z, got: $VERSION"
+            exit 1
+          fi
+          BUILD="$RUN_NUMBER"
+          IPA_NAME="Sonora-${VERSION}.ipa"
+          {
+            echo "version=$VERSION"
+            echo "build=$BUILD"
+            echo "ipa_name=$IPA_NAME"
+            echo "ipa_path=build/$IPA_NAME"
+            echo "is_tag=$([ "$REF_TYPE" = "tag" ] && echo true || echo false)"
+            echo "download_url=https://github.com/${REPOSITORY}/releases/download/${REF_NAME}/${IPA_NAME}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Sonora $VERSION (build $BUILD), tag build: $REF_TYPE/$REF_NAME"
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          npm ci
+          # Capacitor (core + cli + ios, 8.x) and the local sonora-audio
+          # plugin (file:./plugins/sonora-audio) are committed. Fail here
+          # with a clear message instead of deep inside cap sync.
+          node <<'NODE'
+          const pkg = require('./package.json');
+          const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+          const required = ['@capacitor/core', '@capacitor/cli', '@capacitor/ios', 'sonora-audio'];
+          const missing = required.filter((name) => !deps[name]);
+          if (missing.length > 0) {
+            console.error(`::error::Missing dependencies: ${missing.join(', ')}. ` +
+              'package.json must carry @capacitor/core, @capacitor/cli, @capacitor/ios (8.x) and sonora-audio, with the lockfile committed.');
+            process.exit(1);
+          }
+          for (const name of required) console.log(`${name}: ${deps[name]}`);
+          NODE
+
+      # build:ios = vite build --mode capacitor (.env.capacitor sets
+      # LOCAL_ONLY + HIDE_COMICS and gates off the PWA/service worker).
+      # Never `npm run build` here: it also bundles dist/server.cjs.
+      - name: Build web app (Comics hidden, local-only)
+        env:
+          SONORA_BUILD_VERSION: ${{ steps.version.outputs.version }}+${{ steps.version.outputs.build }}
+        run: |
+          set -euo pipefail
+          echo "VITE_SONORA_HIDE_COMICS=$VITE_SONORA_HIDE_COMICS"
+          echo "VITE_SONORA_LOCAL_ONLY=$VITE_SONORA_LOCAL_ONLY"
+          npm run build:ios
+          test -f dist/index.html
+          for forbidden in dist/server.cjs dist/sw.js; do
+            if [ -e "$forbidden" ]; then
+              echo "::error::$forbidden exists; server/service-worker output must not ship in the IPA"
+              exit 1
+            fi
+          done
+
+      - name: Prepare iOS project and sync Capacitor
+        run: |
+          set -euo pipefail
+          # The bundle ID comes from capacitor.config.* (appId). Refuse to
+          # build an IPA whose identity would not match the SideStore source.
+          CONFIG="$(ls capacitor.config.* 2>/dev/null | head -n 1 || true)"
+          if [ -z "$CONFIG" ]; then
+            echo "::error::No capacitor.config.* found."
+            exit 1
+          fi
+          echo "Capacitor config: $CONFIG"
+          if ! grep -q "$BUNDLE_ID" "$CONFIG"; then
+            echo "::error::$CONFIG does not contain appId $BUNDLE_ID"
+            exit 1
+          fi
+          if ! grep -Eq "webDir[^a-zA-Z]*dist" "$CONFIG"; then
+            echo "::warning::$CONFIG webDir does not obviously point at dist; cap sync may copy the wrong folder"
+          fi
+
+          # ios/ is committed (SPM, no CocoaPods) and carries hand edits a
+          # generated shell would lose: AppDelegate background-download
+          # forwarding + direct SonoraAudio product dependency, Info.plist
+          # UIBackgroundModes audio, iOS 16.0 deployment target, app icon.
+          # Refuse to silently fall back to `cap add ios`.
+          if [ ! -d ios/App/App.xcodeproj ]; then
+            echo "::error::ios/App/App.xcodeproj missing; the committed ios/ project is required (see docs/ios-build.md)"
+            exit 1
+          fi
+          echo "Using committed ios/ project"
+
+          # Copies dist/ into ios/App/App/public (gitignored) and
+          # regenerates CapApp-SPM/Package.swift + capacitor.config.json
+          # from node_modules plugins, including local sonora-audio.
+          npx cap sync ios
+          ls ios/App
+
+          # Plugin linkage proof: fail fast here, not at link/runtime.
+          if ! grep -q 'SonoraAudio' ios/App/CapApp-SPM/Package.swift; then
+            echo "::error::SonoraAudio missing from CapApp-SPM/Package.swift after cap sync"
+            cat ios/App/CapApp-SPM/Package.swift
+            exit 1
+          fi
+          if ! grep -q 'SonoraAudioPlugin' ios/App/App/capacitor.config.json; then
+            echo "::error::SonoraAudioPlugin missing from packageClassList after cap sync"
+            cat ios/App/App/capacitor.config.json
+            exit 1
+          fi
+          if ! grep -A2 'UIBackgroundModes' ios/App/App/Info.plist | grep -q 'audio'; then
+            echo "::error::UIBackgroundModes audio missing from Info.plist"
+            exit 1
+          fi
+          echo "SonoraAudio plugin linked (CapApp-SPM + packageClassList + background audio)"
+
+      # SwiftPM cache. Placed after cap sync so Package.resolved exists even
+      # when ios/ was generated above; xcodebuild resolves packages after this.
+      - name: Cache Swift Package Manager
+        if: hashFiles('ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'ios/App/CapApp-SPM/Package.swift') != ''
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            build/DerivedData/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'ios/App/CapApp-SPM/Package.swift') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Archive unsigned app and package IPA
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ steps.version.outputs.build }}
+          IPA_NAME: ${{ steps.version.outputs.ipa_name }}
+          IPA_PATH: ${{ steps.version.outputs.ipa_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+
+          # SPM projects have only .xcodeproj; CocoaPods projects need the
+          # workspace. Prefer the workspace only when a Podfile proves pods.
+          if [ -d ios/App/App.xcworkspace ] && [ -f ios/App/Podfile ]; then
+            PROJECT_ARGS=(-workspace ios/App/App.xcworkspace)
+            LIST_ARGS=(-workspace ios/App/App.xcworkspace)
+          else
+            PROJECT_ARGS=(-project ios/App/App.xcodeproj)
+            LIST_ARGS=(-project ios/App/App.xcodeproj)
+          fi
+
+          # Scheme is "App" in the Capacitor template; detect instead of
+          # assuming, in case it is ever renamed.
+          SCHEME="$(xcodebuild -list -json "${LIST_ARGS[@]}" | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          container = data.get("project") or data.get("workspace") or {}
+          schemes = container.get("schemes") or []
+          print("App" if "App" in schemes else (schemes[0] if schemes else ""))
+          ')"
+          if [ -z "$SCHEME" ]; then
+            echo "::error::No Xcode scheme found in ios/App"
+            exit 1
+          fi
+          echo "Scheme: $SCHEME"
+
+          xcodebuild archive \
+            "${PROJECT_ARGS[@]}" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/Sonora.xcarchive \
+            -derivedDataPath build/DerivedData \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+          APP_PATH="$(find build/Sonora.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -n 1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::No .app inside the archive"
+            find build/Sonora.xcarchive -maxdepth 4 | head -n 50
+            exit 1
+          fi
+          echo "Archived app: $APP_PATH"
+
+          PLIST="$APP_PATH/Info.plist"
+          PLIST_BUDDY=/usr/libexec/PlistBuddy
+          ACTUAL_BUNDLE_ID="$("$PLIST_BUDDY" -c 'Print :CFBundleIdentifier' "$PLIST")"
+          ACTUAL_VERSION="$("$PLIST_BUDDY" -c 'Print :CFBundleShortVersionString' "$PLIST")"
+          ACTUAL_BUILD="$("$PLIST_BUDDY" -c 'Print :CFBundleVersion' "$PLIST")"
+          EXECUTABLE="$("$PLIST_BUDDY" -c 'Print :CFBundleExecutable' "$PLIST")"
+          echo "Bundle ID: $ACTUAL_BUNDLE_ID, version: $ACTUAL_VERSION, build: $ACTUAL_BUILD"
+          if [ "$ACTUAL_BUNDLE_ID" != "$BUNDLE_ID" ]; then
+            echo "::error::Bundle ID mismatch: expected $BUNDLE_ID, got $ACTUAL_BUNDLE_ID"
+            exit 1
+          fi
+          if [ "$ACTUAL_VERSION" != "$VERSION" ] || [ "$ACTUAL_BUILD" != "$BUILD" ]; then
+            echo "::error::Version mismatch in Info.plist (expected $VERSION/$BUILD)"
+            exit 1
+          fi
+          file "$APP_PATH/$EXECUTABLE"
+
+          # Standard IPA layout: Payload/<App>.app at the zip root.
+          rm -rf build/package
+          mkdir -p build/package/Payload
+          cp -R "$APP_PATH" build/package/Payload/
+          ditto -c -k --keepParent build/package/Payload "$IPA_PATH"
+          unzip -l "$IPA_PATH" > build/ipa-listing.txt
+          head -n 30 build/ipa-listing.txt
+          grep -q 'Payload/[^/]*\.app/Info.plist' build/ipa-listing.txt
+          ls -lh "$IPA_PATH"
+          shasum -a 256 "$IPA_PATH" | tee build/ipa.sha256
+          {
+            echo "version=$VERSION"
+            echo "build=$BUILD"
+            echo "bundle_id=$ACTUAL_BUNDLE_ID"
+            echo "ipa=$IPA_NAME"
+            echo "size=$(stat -f%z "$IPA_PATH")"
+            echo "sha256=$(cut -d' ' -f1 build/ipa.sha256)"
+          } > build/build-info.txt
+          cat build/build-info.txt
+
+      # source.json is only meaningful for a published Release asset, so it
+      # is generated on tag builds. History is merged from the currently
+      # published source (releases/latest), falling back to the committed
+      # copy, so the versions[] list survives across releases.
+      - name: Generate SideStore source.json
+        if: steps.version.outputs.is_tag == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ steps.version.outputs.build }}
+          IPA_PATH: ${{ steps.version.outputs.ipa_path }}
+          DOWNLOAD_URL: ${{ steps.version.outputs.download_url }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          EXISTING_ARGS=()
+          if curl -fsSL -o build/prev-source.json \
+              "https://github.com/${REPOSITORY}/releases/latest/download/source.json"; then
+            echo "Merging version history from the published source.json"
+            EXISTING_ARGS=(--existing build/prev-source.json)
+          elif [ -f source.json ]; then
+            echo "No published source yet; merging from committed source.json"
+            EXISTING_ARGS=(--existing source.json)
+          else
+            echo "First release; starting a fresh source.json"
+          fi
+          node scripts/ios/generate-source.mjs \
+            --ipa "$IPA_PATH" \
+            --version "$VERSION" \
+            --build "$BUILD" \
+            --download-url "$DOWNLOAD_URL" \
+            --notes "Sonora $VERSION (build $BUILD) for iOS. Unsigned IPA; SideStore re-signs it on-device." \
+            ${EXISTING_ARGS[@]+"${EXISTING_ARGS[@]}"} \
+            --out source.json
+          node scripts/ios/generate-source.mjs --check source.json
+          cat source.json
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonora-ios-${{ steps.version.outputs.version }}-${{ steps.version.outputs.build }}
+          path: |
+            ${{ steps.version.outputs.ipa_path }}
+            build/build-info.txt
+            source.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: steps.version.outputs.is_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ steps.version.outputs.build }}
+          IPA_PATH: ${{ steps.version.outputs.ipa_path }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SIZE="$(stat -f%z "$IPA_PATH")"
+          SHA256="$(cut -d' ' -f1 build/ipa.sha256)"
+          cat > build/release-notes.md <<EOF
+          Sonora $VERSION (build $BUILD) for iOS.
+
+          Unsigned IPA — install it through SideStore, which re-signs it on-device with your Apple ID. Free Apple IDs expire after 7 days; let SideStore refresh the app before then.
+
+          SideStore source (add once, updates appear automatically):
+          https://github.com/${REPOSITORY}/releases/latest/download/source.json
+
+          IPA size: $SIZE bytes
+          SHA-256: $SHA256
+          EOF
+          # Idempotent: a re-run reuses the release and replaces the assets.
+          # Never draft/prerelease, or releases/latest would skip this build
+          # and the stable source URL would keep pointing at an older one.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Sonora $VERSION" --notes-file build/release-notes.md --draft=false --prerelease=false
+          else
+            gh release create "$TAG" --title "Sonora $VERSION" --notes-file build/release-notes.md
+          fi
+          gh release upload "$TAG" "$IPA_PATH" source.json --clobber
+          gh release view "$TAG"
+
+      # Best-effort mirror of source.json in the repo. The Release asset above
+      # is the canonical stable URL; this copy is a fallback/history record.
+      # [skip ci] stops the commit from triggering another branch build.
+      - name: Check out source branch for source.json mirror
+        if: steps.version.outputs.is_tag == 'true'
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_COMMIT_BRANCH }}
+          path: .source-repo
+
+      - name: Commit source.json mirror
+        if: steps.version.outputs.is_tag == 'true'
+        continue-on-error: true
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ steps.version.outputs.build }}
+        run: |
+          set -euo pipefail
+          if [ ! -d .source-repo/.git ]; then
+            echo "::warning::Could not check out $SOURCE_COMMIT_BRANCH; skipping source.json mirror commit"
+            exit 0
+          fi
+          cp source.json .source-repo/source.json
+          cd .source-repo
+          if git diff --quiet -- source.json; then
+            echo "source.json mirror already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source.json
+          git commit -m "Update SideStore source for Sonora $VERSION (build $BUILD) [skip ci]"
+          git push origin "HEAD:$SOURCE_COMMIT_BRANCH"
