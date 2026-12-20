@@ -8,8 +8,16 @@ playwright-report/
 *.log
 .env*
 !.env.example
+!.env.capacitor
 .sonora/
 
 # Machine-specific Windows shortcuts
 *.lnk
 dev-dist/
+
+# Capacitor / iOS generated
+ios/App/App/public/
+ios/App/App/capacitor.config.json
+ios/App/Pods/
+ios/DerivedData/
+*.xcworkspace/xcuserdata/

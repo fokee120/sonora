@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { playerEngine } from '../audio/PlayerEngine.js';
 import { getConnectionState, subscribeConnection } from '../serverConnection.js';
 import { offlineManager } from './OfflineManager.js';
+import { LOCAL_ONLY } from '../localOnly.js';
 
 type Status = 'preparing' | 'ready' | 'insecure' | 'development' | 'unsupported' | 'error';
 type UpdateStatus = 'idle' | 'installing' | 'waiting' | 'restarting';
@@ -145,6 +146,7 @@ function watchInstallation(): void {
 }
 
 export function prepareOfflineApp(): Promise<void> {
+  if (LOCAL_ONLY) { publish('ready'); return Promise.resolve(); }
   if (!window.isSecureContext) { publish('insecure'); return Promise.resolve(); }
   if (import.meta.env.DEV) { publish('development'); return Promise.resolve(); }
   if (!('serviceWorker' in navigator)) { publish('unsupported'); return Promise.resolve(); }

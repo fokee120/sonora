@@ -5,7 +5,11 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 import {fullscreenVideoCache} from './src/lib/offline/fullscreenVideos.js';
 
-export default defineConfig(({ command }) => {
+export default defineConfig(({ command, mode }) => {
+  // Capacitor (iOS IPA) build: no service worker / PWA shell — assets are
+  // bundled in the app and the SW intercepts (/offline-audio etc.) have no
+  // server to talk to. Gated on the build mode so web builds are unchanged.
+  const localOnly = mode === 'capacitor' || process.env.VITE_SONORA_LOCAL_ONLY === 'true';
   const timestamp = new Date().toISOString().slice(0, 19).replace('T', '.').replace(/:/g, '').replace(/-/g, '.');
   const version = process.env.SONORA_BUILD_VERSION || (command === 'serve' ? 'dev' : timestamp);
   return {
@@ -13,7 +17,7 @@ export default defineConfig(({ command }) => {
     plugins: [
       react(),
       tailwindcss(),
-      VitePWA({
+      ...(localOnly ? [] : [VitePWA({
         registerType: 'autoUpdate',
         // Register from the app so users can see when offline installation is ready.
         injectRegister: false,
@@ -92,7 +96,7 @@ export default defineConfig(({ command }) => {
           enabled: false,
           type: 'module',
         },
-      }),
+      })]),
     ],
     build: {
       rollupOptions: {

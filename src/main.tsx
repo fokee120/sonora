@@ -11,6 +11,7 @@ import './gotham.css';
 import './components/spotify/spotify.css';
 import { initializeCloudAccount } from './lib/cloudAccount.js';
 import { prepareOfflineApp } from './lib/offline/appShell.js';
+import { LOCAL_ONLY } from './lib/localOnly.js';
 
 import { initializeAppearance, isThemeStudioPreview } from './lib/appearance.js';
 import { startAeroIntro } from './lib/appearance/aeroIntro.js';
@@ -29,7 +30,7 @@ async function start() {
     } catch (error) { console.warn('Could not retire development service worker:', error); }
   }
   const app = document.getElementById('root')!;
-  if (location.pathname.replace(/\/+$/, '') === '/theme-studio') {
+  if (!LOCAL_ONLY && location.pathname.replace(/\/+$/, '') === '/theme-studio') {
     const { default: ThemeStudio } = await import('./views/ThemeStudio.js');
     createRoot(app).render(<ThemeStudio />);
     return;
@@ -40,10 +41,11 @@ async function start() {
   createRoot(app).render(
     <StrictMode>
       <App />
-      {!isThemeStudioPreview && <AppUpdateNotice />}
+      {!LOCAL_ONLY && !isThemeStudioPreview && <AppUpdateNotice />}
     </StrictMode>,
   );
-  if (!isThemeStudioPreview) void prepareOfflineApp();
+  // No service worker / app shell in the Capacitor build (assets are local).
+  if (!LOCAL_ONLY && !isThemeStudioPreview) void prepareOfflineApp();
 }
 
 void start();
