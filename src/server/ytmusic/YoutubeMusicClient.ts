@@ -420,9 +420,27 @@ export class YoutubeMusicClient {
     if(continuation)body.continuation=continuation;else body.browseId=browseId;
     const data=await this.innertubePost('browse',body);
     const parsed=collectCatalog(data),header=browseHeader(data);
+    const isArtist=browseId.startsWith('UC');
+    if (isArtist && !continuation) {
+      let discography: {browseId:string;params?:string} | undefined;
+      walk(data, node => {
+        const shelf = node.musicCarouselShelfRenderer;
+        const endpoint = shelf?.header?.musicCarouselShelfBasicHeaderRenderer?.moreContentButton?.buttonRenderer?.navigationEndpoint?.browseEndpoint;
+        const pageType = endpoint?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType;
+        if (!discography && pageType === 'MUSIC_PAGE_TYPE_ARTIST_DISCOGRAPHY' && typeof endpoint.browseId === 'string') {
+          discography = {browseId:endpoint.browseId, params:endpoint.params};
+        }
+      });
+      if (discography) {
+        try {
+          const full = await this.innertubePost('browse', {...body, ...discography});
+          const albums = collectCatalog(full).albums;
+          parsed.albums = [...new Map([...parsed.albums, ...albums].map(album => [album.browseId, album])).values()];
+        } catch { /* Keep the artist's available shelf if the full list is unavailable. */ }
+      }
+    }
     const seen=new Set<string>();
     const songs=parsed.rows.map(row=>parseSongRenderer(row,'Songs')).filter((song):song is YtmSong=>!!song&&!seen.has(song.videoId)&&!!seen.add(song.videoId));
-    const isArtist=browseId.startsWith('UC');
     let next:string|undefined;
     walk(data,n=>{
       const token=n.nextContinuationData?.continuation||n.continuationCommand?.token;
@@ -439,6 +457,9 @@ export class YoutubeMusicClient {
       continuation:next,
     };
     if(!result.title||!songs.length&&!parsed.albums.length&&!header.title)throw new Error('This catalog page is unavailable. Try searching again.');
+    if (browseId.startsWith('MPRE') && !continuation && !next && !songs.length) {
+      throw new Error('Couldn’t load the album’s tracks. Try again.');
+    }
     this.catalogCache.set(key,{time:Date.now(),value:result});while(this.catalogCache.size>100)this.catalogCache.delete(this.catalogCache.keys().next().value!);
     return result;
   }

@@ -4,7 +4,7 @@ const tracks=['abcdefghijk','lmnopqrstuv','12345678901'].map((id,i)=>({id:'ytm:'
 function wav(){const size=64000,b=Buffer.alloc(size+44);b.write('RIFF');b.writeUInt32LE(size+36,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(8000,24);b.writeUInt32LE(16000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(size,40);return b;}
 async function openPlaylist(page:Page){await page.getByRole('button',{name:'Library',exact:true}).click();await page.locator('#library-view').getByText('Local mix',{exact:true}).click();await expect(page.locator('#playlist-detail-view')).toBeVisible();}
 async function seed(page:Page,options:{downloaded?:boolean;keep?:boolean;imported?:boolean}={}){
- await page.evaluate(async({tracks,options,bytes})=>{const d='/src/lib/db.ts',{dbService}=await import(d);await dbService.saveTracks(tracks);await dbService.savePlaylist({id:'local-mix',title:'Local mix',description:'Keep my description',artworkUrl:undefined,trackIds:[tracks[0].id],keepDownloaded:options.keep,source:options.imported?{type:'file',id:'local-source'}:undefined,createdAt:1,updatedAt:1});
+ await page.evaluate(async({tracks,options,bytes})=>{const d='/src/lib/db.ts',{dbService,getDB}=await import(d);await dbService.saveTracks(tracks);await (await getDB()).put('playlists',{id:'local-mix',title:'Local mix',description:'Keep my description',artworkUrl:undefined,trackIds:[tracks[0].id],keepDownloaded:options.keep,source:options.imported?{type:'file',id:'local-source'}:undefined,createdAt:1,updatedAt:1});
   if(options.downloaded){const blob=new Blob([new Uint8Array(bytes)],{type:'audio/wav'});await dbService.saveAudioBlob(tracks[0].id,blob,'audio/wav');await dbService.saveDownloadState({trackId:tracks[0].id,status:'completed',progress:100,bytesDownloaded:blob.size,totalBytes:blob.size});}
   if(options.imported){const entries=[{title:'Missing one',artist:'Source artist'},{title:'Missing two',artist:'Source artist'}];await dbService.setSetting('playlist_import_jobs',[{playlistId:'local-mix',playlist:{source:'file',sourceId:'local-source',title:'Local mix',tracks:entries},cursor:2,missing:2,missingEntries:entries,status:'done'}]);}
  },{tracks,options,bytes:[...wav()]});await page.reload();await page.evaluate(()=>(window as any).__prepareStorageFixture?.());await openPlaylist(page);
@@ -27,7 +27,12 @@ test.beforeEach(async({page,browserName},info)=>{
    play(){this.paused=false;queueMicrotask(()=>this.dispatchEvent(new Event('playing')));return Promise.resolve();}pause(){this.paused=true;this.dispatchEvent(new Event('pause'));}removeAttribute(){this._src='';}load(){}
   }(window as any).Audio=AudioFixture;
  },{ios:info.title.includes('iOS'),webkit:browserName==='webkit'});
- await page.route('**/api/**',r=>r.fulfill({json:{tracks:[],songs:[],artists:[],albums:[]}}));
+ await page.route('**/api/**',r=>{
+  const path=new URL(r.request().url()).pathname;
+  if(path==='/api/account/session')return r.fulfill({json:{profile:{uid:'playlist-fixture',displayName:'Listener'},expiresAt:Date.now()+7*86400000}});
+  if(path==='/api/account/library')return r.fulfill({json:{unchanged:true}});
+  return r.fulfill({json:{status:'ok',tracks:[],songs:[],artists:[],albums:[]}});
+ });
  await page.route('**/api/ytmusic/download/**',r=>r.fulfill({body:wav(),contentType:'audio/wav'}));
  await page.route('**/api/ytmusic/search?**',r=>{const second=new URL(r.request().url()).searchParams.get('q')?.includes('Missing two');return r.fulfill({json:{songs:[{videoId:second?'99887766554':'55443322110',title:second?'Top result two':'Top result one',artist:'Estimated artist',durationSeconds:4,thumbnailUrl:'/icon.svg'}]}});});
  await page.goto('/');await page.evaluate(()=>(window as any).__prepareStorageFixture?.());await page.evaluate(async()=>{const c='/src/lib/offline/AudioCache.ts';await(await import(c)).audioCache.setLimit(0);});
@@ -70,13 +75,78 @@ test('legacy downloaded playlists keep new import and matching additions offline
  await page.evaluate(async id=>{const d='/src/lib/db.ts';await(await import(d)).dbService.mutatePlaylist('local-mix',p=>({...p,trackIds:[...p.trackIds,id]}));},tracks[2].id);await expect.poll(()=>page.evaluate(async()=>{const o='/src/lib/offline/OfflineManager.ts';return(await import(o)).offlineManager.isTrackDownloaded('ytm:12345678901');})).toBe(true);
 });
 test('offline additions wait for a connection and removing the playlist download disables future auto saves',async({page,context})=>{
- await seed(page,{downloaded:true,keep:true});await context.setOffline(true);await page.evaluate(async id=>{const d='/src/lib/db.ts';await(await import(d)).dbService.mutatePlaylist('local-mix',p=>({...p,trackIds:[...p.trackIds,id]}));},tracks[1].id);
- expect(await page.evaluate(async()=>{const o='/src/lib/offline/OfflineManager.ts';return(await import(o)).offlineManager.getDownloadState('ytm:lmnopqrstuv');})).toBeUndefined();await context.setOffline(false);
+ await seed(page,{downloaded:true,keep:true});
+ let offline=true;
+ await page.route('**/api/health?**', route => offline ? route.abort('internetdisconnected') : route.fulfill({json:{status:'ok'}}));
+ await context.setOffline(true);
+ await expect.poll(()=>page.evaluate(async()=>{const path='/src/lib/serverConnection.ts';return(await import(path)).isServerOnline();})).toBe(false);
+ await page.evaluate(async id=>{const d='/src/lib/db.ts';await(await import(d)).dbService.mutatePlaylist('local-mix',p=>({...p,trackIds:[...p.trackIds,id]}));},tracks[1].id);
+ expect(await page.evaluate(async()=>{const o='/src/lib/offline/OfflineManager.ts';return(await import(o)).offlineManager.getDownloadState('ytm:lmnopqrstuv');})).toBeUndefined();
+ offline=false;
+ await context.setOffline(false);
  await expect.poll(()=>page.evaluate(async()=>{const o='/src/lib/offline/OfflineManager.ts';return(await import(o)).offlineManager.isTrackDownloaded('ytm:lmnopqrstuv');})).toBe(true);
  await page.evaluate(async()=>{const d='/src/lib/db.ts',o='/src/lib/offline/OfflineManager.ts',playlist=await(await import(d)).dbService.getPlaylist('local-mix');await(await import(o)).offlineManager.removePlaylistDownload(playlist);});
  await page.evaluate(async id=>{const d='/src/lib/db.ts';await(await import(d)).dbService.mutatePlaylist('local-mix',p=>({...p,trackIds:[...p.trackIds,id]}));},tracks[2].id);
  const result=await page.evaluate(async()=>{const d='/src/lib/db.ts',o='/src/lib/offline/OfflineManager.ts';await(await import(o)).offlineManager.playlistUpdates;return{keep:(await(await import(d)).dbService.getPlaylist('local-mix'))?.keepDownloaded,state:(await import(o)).offlineManager.getDownloadState('ytm:12345678901')};});expect(result).toEqual({keep:false,state:undefined});
 });
+test('released playlists restore without network and expire only their unshared downloads', async ({ page, context }) => {
+ const downloadRequests: string[] = [];
+ page.on('request', request => {
+  if (request.url().includes('/api/ytmusic/download/')) downloadRequests.push(request.url());
+ });
+ await page.clock.install();
+ await seed(page, { downloaded: true, keep: true });
+ // Seed a second kept playlist and an individually saved song on the same device.
+ await page.evaluate(async ids => {
+  const module = '/src/lib/db.ts';
+  const { getDB } = await import(module);
+  const tx = (await getDB()).transaction(['playlists','downloads','audioBlobs'], 'readwrite');
+  const playlists = tx.objectStore('playlists');
+  const downloads = tx.objectStore('downloads');
+  const audio = tx.objectStore('audioBlobs');
+  const playlist = await playlists.get('local-mix');
+  const original = await downloads.get(ids[0]);
+  const bytes = await audio.get(ids[0]);
+  await playlists.put({ ...playlist, trackIds: ids });
+  await playlists.put({ ...playlist, id: 'also-saved', title: 'Also saved', trackIds: [ids[1]] });
+  for (const id of ids.slice(1)) {
+   await downloads.put({ ...original, trackId: id, savedSeparately: id === ids[2] });
+   await audio.put({ ...bytes, trackId: id });
+  }
+  await tx.done;
+ }, tracks.map(track => track.id));
+ await page.reload();
+ await openPlaylist(page);
+ const remove = page.getByRole('button', { name: 'Remove playlist download', exact: true });
+ const restore = page.getByRole('button', { name: 'Keep playlist downloaded', exact: true });
+ const meter = page.getByRole('progressbar', { name: 'Playlist download progress' });
+ await expect(meter).toHaveCount(0);
+ await remove.click();
+ await expect(restore).toBeVisible();
+ await page.reload();
+ await openPlaylist(page);
+ await page.route('**/api/health?**', route => route.abort('internetdisconnected'));
+ await context.setOffline(true);
+ await expect.poll(()=>page.evaluate(async()=>{const path='/src/lib/serverConnection.ts';return(await import(path)).isServerOnline();})).toBe(false);
+ await expect(restore).toBeEnabled();
+ await restore.click();
+ await expect(remove).toBeVisible();
+ await expect(meter).toHaveCount(0);
+ await remove.click();
+ await expect(restore).toBeVisible();
+ const availability = () => page.evaluate(async ids => {
+  const module = '/src/lib/db.ts';
+  const { dbService } = await import(module);
+  return Promise.all(ids.map(id => dbService.hasAudioBlob(id)));
+ }, tracks.map(track => track.id));
+ await page.clock.fastForward(24 * 60 * 60 * 1000 - 60_000);
+ expect(await availability()).toEqual([true, true, true]);
+ await page.clock.fastForward(61_000);
+ await expect.poll(availability).toEqual([false, true, true]);
+ await expect(meter).toHaveCount(0);
+ expect(downloadRequests).toEqual([]);
+});
+
 test('iOS preview returns to the original position on the same player without changing queue or history',async({page})=>{
  const result=await page.evaluate(async tracks=>{const p='/src/lib/audio/PlayerEngine.ts',d='/src/lib/db.ts',e=(await import(p)).playerEngine;await e.playTrack(tracks[0],tracks.slice(0,2));const audio=(e as any).audio;audio.currentTime=2;audio.dispatchEvent(new Event('timeupdate'));const queue=e.getQueue().map(q=>q.queueId);const history=await(await import(d)).dbService.getPlayHistory();await e.previewTrack({...tracks[2],duration:180});const previewDuration=e.getState().duration;audio.currentTime=31;audio.dispatchEvent(new Event('timeupdate'));await Promise.resolve();await Promise.resolve();return{previewDuration,same:audio===(e as any).audio,queue,after:e.getQueue().map(q=>q.queueId),id:e.getState().currentTrack?.id,time:e.getState().currentTime,preview:e.getState().isPreview,historyBefore:history.length,historyAfter:(await(await import(d)).dbService.getPlayHistory()).length};},tracks);
  expect(result.previewDuration).toBe(30);expect(result.same).toBe(true);expect(result.after).toEqual(result.queue);expect(result.id).toBe(tracks[0].id);expect(result.time).toBe(2);expect(result.preview).toBe(false);expect(result.historyAfter).toBe(result.historyBefore);

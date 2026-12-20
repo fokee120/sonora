@@ -28,7 +28,7 @@ export interface SettingItem {
 }
 
 export interface MusicDBSchema extends DBSchema {
-  autoAudio: { key: string; value: { trackId: string; bytes: ArrayBuffer; mimeType: string; size: number; cachedAt: number; lastPlayedAt: number } };
+  autoAudio: { key: string; value: { trackId: string; size: number; cachedAt: number; lastPlayedAt: number; asset?: string; expires?: number } };
   tracks: {
     key: string;
     value: Track;
@@ -78,10 +78,13 @@ export interface MusicDBSchema extends DBSchema {
   };
 }
 
+type StoreName = 'autoAudio' | 'tracks' | 'albums' | 'artists' | 'playlists' | 'downloads' | 'audioBlobs' | 'artworks' | 'settings' | 'history' | 'favorites';
+
 const DB_NAME = 'personal-music-player-db';
 const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<MusicDBSchema>> | null = null;
+let expectedCloudOwner: string | null | undefined;
 
 export function getDB(): Promise<IDBPDatabase<MusicDBSchema>> {
   if (!dbPromise) {
@@ -134,6 +137,50 @@ export function getDB(): Promise<IDBPDatabase<MusicDBSchema>> {
   return dbPromise;
 }
 
+export function setLibraryWriteOwner(owner: string | null) {
+  expectedCloudOwner = owner;
+}
+
+export async function assertLibraryWriteOwner(tx: any) {
+  if (expectedCloudOwner === undefined) {
+    if (typeof window === 'undefined') return;
+    const owner = await tx.objectStore('settings').get('cloud:owner');
+    expectedCloudOwner = owner?.value ?? null;
+    return;
+  }
+  const owner = await tx.objectStore('settings').get('cloud:owner');
+  if ((owner?.value ?? null) === expectedCloudOwner) return;
+  try { tx.abort(); } catch { /* The transaction may already have completed. */ }
+  await tx.done.catch(() => undefined);
+  throw new Error('Your Sonora account changed in another tab. Reopen this page before editing.');
+}
+
+// Tie the account check to the same IndexedDB transaction as the write. A
+// separate check would leave a race where another tab switches owners between
+// the check and a stale tab's queued write.
+export async function writeAccountLibrary<T>(stores: StoreName[], write: (tx: any) => Promise<T>): Promise<T> {
+  const db = await getDB();
+  if (expectedCloudOwner === undefined && typeof window !== 'undefined') {
+    const owner = await db.get('settings', 'cloud:owner');
+    expectedCloudOwner = owner?.value ?? null;
+  }
+  const expectedOwner = expectedCloudOwner;
+  const transactionStores: StoreName[] = expectedOwner === undefined
+    ? stores
+    : [...new Set([...stores, 'settings' as StoreName])];
+  const tx = db.transaction(transactionStores, 'readwrite');
+  try {
+    await assertLibraryWriteOwner(tx);
+    const result = await write(tx);
+    await tx.done;
+    return result;
+  } catch (error) {
+    try { tx.abort(); } catch { /* The transaction may already have completed. */ }
+    await tx.done.catch(() => undefined);
+    throw error;
+  }
+}
+
 // ------------------------------------------------
 // Database Access Helpers
 // ------------------------------------------------
@@ -141,12 +188,9 @@ export function getDB(): Promise<IDBPDatabase<MusicDBSchema>> {
 export const dbService = {
   // Tracks
   async saveTracks(tracks: Track[]): Promise<void> {
-    const db = await getDB();
-    const tx = db.transaction('tracks', 'readwrite');
-    for (const track of tracks) {
-      await tx.store.put(track);
-    }
-    await tx.done;
+    await writeAccountLibrary(['tracks'], async tx => {
+      for (const track of tracks) await tx.objectStore('tracks').put(track);
+    });
   },
 
   async getTrack(id: string): Promise<Track | undefined> {
@@ -161,12 +205,9 @@ export const dbService = {
 
   // Albums
   async saveAlbums(albums: Album[]): Promise<void> {
-    const db = await getDB();
-    const tx = db.transaction('albums', 'readwrite');
-    for (const album of albums) {
-      await tx.store.put(album);
-    }
-    await tx.done;
+    await writeAccountLibrary(['albums'], async tx => {
+      for (const album of albums) await tx.objectStore('albums').put(album);
+    });
   },
 
   async getAllAlbums(): Promise<Album[]> {
@@ -174,14 +215,28 @@ export const dbService = {
     return db.getAll('albums');
   },
 
+  async deleteAlbum(id: string): Promise<void> {
+    await dbService.removeLibraryItems('albums', [id]);
+  },
+
   // Artists
   async saveArtists(artists: Artist[]): Promise<void> {
-    const db = await getDB();
-    const tx = db.transaction('artists', 'readwrite');
-    for (const artist of artists) {
-      await tx.store.put(artist);
-    }
-    await tx.done;
+    await writeAccountLibrary(['artists'], async tx => {
+      for (const artist of artists) await tx.objectStore('artists').put(artist);
+    });
+  },
+
+  async setArtistFollowing(artist: Artist, following: boolean): Promise<Artist | undefined> {
+    return writeAccountLibrary(['artists'], async tx => {
+      const store = tx.objectStore('artists');
+      const current = await store.get(artist.id);
+      if (!following && !current) return undefined;
+      const updated = { ...artist, ...current, artworkUrl: artist.artworkUrl || current?.artworkUrl };
+      if (following) updated.followedAt = current?.followedAt ?? Date.now();
+      else delete updated.followedAt;
+      await store.put(updated);
+      return updated;
+    });
   },
 
   async getAllArtists(): Promise<Artist[]> {
@@ -220,14 +275,62 @@ export const dbService = {
 
   // Downloads Metadata
   async saveDownloadState(download: DownloadState): Promise<void> {
-    const db = await getDB();
-    await db.put('downloads', download);
+    await writeAccountLibrary(['downloads'], tx => tx.objectStore('downloads').put(download));
     if (download.status === 'completed') window.dispatchEvent(new CustomEvent('sonora:download-complete', {detail: download.trackId}));
   },
 
   async getDownloadState(trackId: string): Promise<DownloadState | undefined> {
     const db = await getDB();
     return db.get('downloads', trackId);
+  },
+
+  async releasePlaylistDownload(id: string, until: number): Promise<DownloadState[]> {
+    const { playlist, retained } = await writeAccountLibrary(['playlists', 'downloads'], async tx => {
+      const playlists = tx.objectStore('playlists');
+      const downloads = tx.objectStore('downloads');
+      const playlist = await playlists.get(id);
+      const retained: DownloadState[] = [];
+      if (playlist) {
+        await playlists.put({ ...playlist, keepDownloaded: false });
+        for (const trackId of new Set(playlist.trackIds)) {
+          const state = await downloads.get(trackId);
+          if (state?.status !== 'completed' || state.savedSeparately) continue;
+          const updated = { ...state, playlistRetentionUntil: Math.max(state.playlistRetentionUntil ?? 0, until) };
+          await downloads.put(updated);
+          retained.push(updated);
+        }
+      }
+      return { playlist, retained };
+    });
+    if (playlist) window.dispatchEvent(new Event('sonora:library-local-changed'));
+    return retained;
+  },
+
+  async expirePlaylistDownloads(trackIds: string[], now: number): Promise<Map<string, DownloadState | undefined>> {
+    return writeAccountLibrary(['playlists', 'downloads', 'audioBlobs'], async tx => {
+      const downloads = tx.objectStore('downloads');
+      const audio = tx.objectStore('audioBlobs');
+      const keptTracks = new Set((await tx.objectStore('playlists').getAll())
+        .filter((playlist: Playlist) => playlist.keepDownloaded === true).flatMap((playlist: Playlist) => playlist.trackIds));
+      const updates = new Map<string, DownloadState | undefined>();
+      for (const trackId of trackIds) {
+        const state = await downloads.get(trackId);
+        if (state?.status !== 'completed' || state.playlistRetentionUntil === undefined || state.playlistRetentionUntil > now) {
+          updates.set(trackId, state);
+          continue;
+        }
+        if (state.savedSeparately || keptTracks.has(trackId)) {
+          const updated = { ...state, playlistRetentionUntil: undefined };
+          await downloads.put(updated);
+          updates.set(trackId, updated);
+        } else {
+          await downloads.delete(trackId);
+          await audio.delete(trackId);
+          updates.set(trackId, undefined);
+        }
+      }
+      return updates;
+    });
   },
 
   async getAllDownloads(): Promise<DownloadState[]> {
@@ -242,8 +345,7 @@ export const dbService = {
   },
 
   async removeDownloadState(trackId: string): Promise<void> {
-    const db = await getDB();
-    await db.delete('downloads', trackId);
+    await writeAccountLibrary(['downloads'], tx => tx.objectStore('downloads').delete(trackId));
   },
 
   // Playlists
@@ -258,39 +360,54 @@ export const dbService = {
   },
 
   async savePlaylist(playlist: Playlist): Promise<void> {
-    const db = await getDB();
-    const previous = await db.get('playlists', playlist.id);
-    await db.put('playlists', playlist);
+    const previous = await writeAccountLibrary(['playlists'], async tx => {
+      const store = tx.objectStore('playlists');
+      const previous = await store.get(playlist.id);
+      await store.put(playlist);
+      return previous;
+    });
     window.dispatchEvent(new CustomEvent('sonora:playlist-saved', {detail: {playlist, previous}}));
   },
 
   async mutatePlaylist(id: string, change: (playlist: Playlist) => Playlist): Promise<Playlist | undefined> {
-    const db = await getDB(); const tx=db.transaction('playlists','readwrite'); const current=await tx.store.get(id);
-    if(!current){await tx.done;return;} const updated=change(current);await tx.store.put(updated);await tx.done;
+    const result = await writeAccountLibrary(['playlists'], async tx => {
+      const store = tx.objectStore('playlists');
+      const current = await store.get(id);
+      if (!current) return undefined;
+      const updated = change(current);
+      await store.put(updated);
+      return { current, updated };
+    });
+    if (!result) return;
+    const { current, updated } = result;
     window.dispatchEvent(new CustomEvent('sonora:playlist-saved', {detail: {playlist: updated, previous: current}}));
     return updated;
   },
 
   async deletePlaylist(id: string): Promise<void> {
-    const db = await getDB();
-    await db.delete('playlists', id);
+    await dbService.removeLibraryItems('playlists', [id]);
+  },
+
+  async removeLibraryItems(collection: 'playlists' | 'albums', ids: readonly string[]): Promise<void> {
+    if (!ids.length) return;
+    await writeAccountLibrary([collection], async tx => {
+      await Promise.all(ids.map(id => tx.objectStore(collection).delete(id)));
+    });
   },
 
   // Favorites
   async getFavorites(): Promise<string[]> {
     const db = await getDB();
     const all = await db.getAll('favorites');
-    return all.map((f) => f.trackId);
+    return all.sort((a, b) => a.addedAt - b.addedAt).map(favorite => favorite.trackId);
   },
 
   async addFavorite(trackId: string): Promise<void> {
-    const db = await getDB();
-    await db.put('favorites', { trackId, addedAt: Date.now() });
+    await writeAccountLibrary(['favorites'], tx => tx.objectStore('favorites').put({ trackId, addedAt: Date.now() }));
   },
 
   async removeFavorite(trackId: string): Promise<void> {
-    const db = await getDB();
-    await db.delete('favorites', trackId);
+    await writeAccountLibrary(['favorites'], tx => tx.objectStore('favorites').delete(trackId));
   },
 
   async isFavorite(trackId: string): Promise<boolean> {
@@ -300,11 +417,16 @@ export const dbService = {
   },
 
   // History
-  async addHistory(trackId: string, track?: Track): Promise<void> {
-    const db = await getDB();
-    const id = `${Date.now()}_${trackId}`;
-    await db.put('history', { id, trackId, track, playedAt: Date.now() });
-    window.dispatchEvent(new Event('sonora:history-changed'));
+  async addHistory(trackId: string, track?: Track, play?: { id: string; playedAt: number }): Promise<void> {
+    const playedAt = play?.playedAt ?? Date.now();
+    const id = play?.id ?? `${playedAt}_${trackId}`;
+    const existing = await writeAccountLibrary(['history'], async tx => {
+      const store = tx.objectStore('history');
+      const existing = play && await store.get(id);
+      if (!existing) await store.put({ id, trackId, track, playedAt });
+      return existing;
+    });
+    if (!existing) window.dispatchEvent(new Event('sonora:history-changed'));
   },
 
   async getRecentHistory(limit = 30): Promise<HistoryItem[]> {
@@ -336,20 +458,24 @@ export const dbService = {
   },
 
   async setSetting(key: string, value: any): Promise<void> {
+    if (key === 'sonora:account:preferences') {
+      await writeAccountLibrary(['settings'], tx => tx.objectStore('settings').put({ key, value, updatedAt: Date.now() }));
+      return;
+    }
     const db = await getDB();
     await db.put('settings', { key, value, updatedAt: Date.now() });
   },
 
   // Purge all offline downloads
   async clearAllDownloads(): Promise<void> {
-    const db = await getDB();
-    await db.clear('audioBlobs');
-    await db.clear('downloads');
+    await writeAccountLibrary(['audioBlobs', 'downloads'], async tx => {
+      await Promise.all([tx.objectStore('audioBlobs').clear(), tx.objectStore('downloads').clear()]);
+    });
   },
 };
 
 // Notify account sync after committed metadata writes; audio bytes remain device-local.
-for(const method of ['saveTracks','savePlaylist','mutatePlaylist','deletePlaylist','addFavorite','removeFavorite','addHistory','setSetting'] as const){
+for(const method of ['saveTracks','saveAlbums','setArtistFollowing','savePlaylist','mutatePlaylist','removeLibraryItems','addFavorite','removeFavorite','addHistory','setSetting'] as const){
  const original=(dbService as any)[method];
  (dbService as any)[method]=async function(...args:any[]){const result=await original.apply(dbService,args);if(method!=='setSetting'||args[0]==='sonora:account:preferences')window.dispatchEvent(new Event('sonora:library-local-changed'));return result;};
 }

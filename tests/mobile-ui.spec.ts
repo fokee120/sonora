@@ -6,7 +6,7 @@ const tracks = [
  { id:'ytm:lmnopqrstuv', source:'ytmusic', sourceId:'lmnopqrstuv', cloudKey:'ytmusic://lmnopqrstuv', title:'Miracle', artist:'RINI', album:'After the Sun', duration:235, artworkUrl:'https://lh3.googleusercontent.com/test-cover-b=w120-h120-l90-rj' },
 ];
 const cover = '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200"><rect width="1200" height="1200" fill="#526480"/><circle cx="600" cy="600" r="320" fill="#23314b"/></svg>';
-async function setup(page: Page) {
+async function setup(page: Page, offlineSong = false) {
  await page.addInitScript(() => {
   class AudioFixture extends EventTarget {
    src=''; currentTime=0; duration=271; volume=1; playbackRate=1; preload=''; paused=true; error=null; buffered={length:0,end:()=>0};
@@ -15,17 +15,31 @@ async function setup(page: Page) {
   }
   (window as any).Audio=AudioFixture;
  });
- await page.route('**/api/**', route => route.request().url().includes('/artwork?') ? route.fulfill({body:cover,contentType:'image/svg+xml'}) : route.fulfill({json:{tracks:[],albums:[],artists:[],user:null,configured:false,connected:false}}));
+ await page.route('**/api/**', route => {
+  const path = new URL(route.request().url()).pathname;
+  if (path === '/api/account/session') return route.fulfill({ json: { profile: { uid: 'mobile-fixture' }, expiresAt: Date.now() + 86400000 } });
+  if (path === '/api/account/library') return route.fulfill({ json: { unchanged: true } });
+  if (path === '/api/artwork') return route.fulfill({ body: cover, contentType: 'image/svg+xml' });
+  return route.fulfill({ json: { status: 'ok', tracks: [], albums: [], artists: [], configured: false, connected: false } });
+ });
  await page.goto('/');
- await page.evaluate(async tracks=> {
+ await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
+ await page.evaluate(async ({ tracks, offlineSong }) => {
   const path='/src/lib/db.ts'; const {dbService,getDB}=await import(path);
   await dbService.saveTracks(tracks);
+  if (offlineSong) {
+   const trackId = tracks[0].id;
+   // The fixture opens the cover without starting audio.
+   const audio = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mpeg' });
+   await dbService.saveAudioBlob(trackId, audio);
+   await dbService.saveDownloadState({ trackId, status: 'completed', progress: 100, bytesDownloaded: audio.size, totalBytes: audio.size, downloadedAt: Date.now() });
+  }
   await dbService.setSetting('player_queue', tracks.map((track:any)=>({track,queueId:track.id})));
   await dbService.setSetting('player_track',tracks[0]);
   const db=await getDB(); await db.put('playlists',{id:'night',title:'Night drive',trackIds:[],createdAt:1,updatedAt:1});
   await db.put('history',{id:'old-b',trackId:tracks[1].id,playedAt:1});
   for(let i=0;i<40;i++) await db.put('history',{id:'repeat-'+i,trackId:tracks[0].id,playedAt:i+2});
- },tracks);
+ }, { tracks, offlineSong });
  await page.reload(); await expect(page.locator('#bottom-player-bar')).toBeVisible();
 }
 async function swipe(page:Page, target:Locator, dx:number, dy=0) {
@@ -60,7 +74,7 @@ test('playlists are first, categories and cloud integration are removed, and dow
  await nav.getByRole('button',{name:'Home',exact:true}).click();await page.getByRole('button',{name:'Settings',exact:true}).click();
  await expect(page.getByRole('tabpanel',{name:'General',exact:true})).toBeVisible();
  await expect(page.getByText(/Google Drive|My Vault|Google Cloud|Sign in with Google/)).toHaveCount(0);
- await page.getByRole('tab',{name:'Downloads',exact:true}).click();await expect(page.locator('#downloads-view')).toBeVisible();
+ await page.getByRole('button',{name:'General',exact:true}).click();await page.getByRole('button',{name:'Downloads',exact:true}).click();await expect(page.locator('#downloads-view')).toBeVisible();
  for(const width of [375,320,430]) {await page.setViewportSize({width,height:844});await expect.poll(()=>page.locator('#settings-view').evaluate(e=>e.scrollWidth<=e.clientWidth)).toBe(true);}
 });
 
@@ -143,7 +157,13 @@ test('mini and expanded players slide between songs and downward swipes close aw
 });
 
 test('high-resolution artwork is stored as image bytes and loads in the player offline',async({page,context,browserName})=>{
- await setup(page);
+ await page.addInitScript(() => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
+ });
+ const thumbnail = tracks[0].artworkUrl.replace('w60-h60', 'w144-h144');
+ await page.route(thumbnail, route => route.fulfill({ body: cover, contentType: 'image/svg+xml' }));
+ await setup(page, true);
+ await expect(page.getByTestId('recently-played').locator('.track-row img').first()).toHaveAttribute('src', thumbnail);
  await expect.poll(()=>page.evaluate(async()=>{const path='/src/lib/artwork.ts';return !!(await(await import(path)).readArtwork('ytm:abcdefghijk'));})).toBe(true);
  const saved=await page.evaluate(async()=>{const path='/src/lib/db.ts';const r=await(await(await import(path)).getDB()).get('artworks','hq:ytm:abcdefghijk');return{url:r.sourceUrl,size:r.bytes.byteLength};});
  expect(saved.url).toContain('w1200-h1200');expect(saved.size).toBeGreaterThan(0);

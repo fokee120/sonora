@@ -94,7 +94,12 @@ export async function fetchYoutubeTrack(videoId: string, signal?: AbortSignal): 
 const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const SEARCH_CACHE_MAX = 30;
 const searchCache = new Map<string, { expiresAt: number; tracks: Track[] }>();
-const inFlightSearches = new Map<string, Promise<Track[]>>();
+type PendingSearch = {
+  controller: AbortController;
+  result: Promise<Track[]>;
+  subscribers: number;
+};
+const inFlightSearches = new Map<string, PendingSearch>();
 
 function searchKey(query: string, filter: YtmFilter): string {
   return `${filter}:${query.trim().toLowerCase()}`;
@@ -105,30 +110,52 @@ export async function cachedSearchYoutubeMusic(
   filter: YtmFilter = 'songs',
   signal?: AbortSignal
 ): Promise<Track[]> {
+  signal?.throwIfAborted();
   const key = searchKey(query, filter);
   const cached = searchCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.tracks;
 
-  const existing = inFlightSearches.get(key);
-  // A cancellable caller must not inherit another caller's aborted request.
-  if (existing && !signal) return existing;
+  let search = inFlightSearches.get(key);
+  if (!search) {
+    const controller = new AbortController();
+    const result = searchYoutubeMusic(query, filter, controller.signal)
+      .then(tracks => {
+        controller.signal.throwIfAborted();
+        searchCache.set(key, { expiresAt: Date.now() + SEARCH_CACHE_TTL_MS, tracks });
+        if (searchCache.size > SEARCH_CACHE_MAX) searchCache.delete(searchCache.keys().next().value!);
+        return tracks;
+      })
+      .finally(() => {
+        if (inFlightSearches.get(key)?.controller === controller) inFlightSearches.delete(key);
+      });
+    search = { controller, result, subscribers: 0 };
+    inFlightSearches.set(key, search);
+  }
 
-  const request = searchYoutubeMusic(query, filter, signal)
-    .then((tracks) => {
-      searchCache.set(key, { expiresAt: Date.now() + SEARCH_CACHE_TTL_MS, tracks });
-      while (searchCache.size > SEARCH_CACHE_MAX) {
-        const oldest = searchCache.keys().next().value;
-        if (!oldest) break;
-        searchCache.delete(oldest);
+  const pending = search;
+  pending.subscribers++;
+  if (!signal) return pending.result;
+
+  return new Promise((resolve, reject) => {
+    const release = () => {
+      signal.removeEventListener('abort', cancel);
+      pending.subscribers--;
+    };
+    const cancel = () => {
+      release();
+      if (!pending.subscribers && inFlightSearches.get(key) === pending) {
+        inFlightSearches.delete(key);
+        pending.controller.abort();
       }
-      return tracks;
-    })
-    .finally(() => {
-      if (inFlightSearches.get(key) === request) inFlightSearches.delete(key);
-    });
-
-  if (!signal) inFlightSearches.set(key, request);
-  return request;
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    pending.result.then(
+      tracks => { if (!signal.aborted) { release(); resolve(tracks); } },
+      error => { if (!signal.aborted) { release(); reject(error); } },
+    );
+    if (signal.aborted) cancel();
+  });
 }
 
 export interface YtmStatus {

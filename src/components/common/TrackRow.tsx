@@ -1,75 +1,72 @@
 import { getSwipePlaylist, rememberSwipePlaylist } from '../../lib/swipePlaylist.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSwipeGesture } from '../../hooks/useSwipeGesture.js';
-import { AddToPlaylistSheet } from '../playlist/AddToPlaylistSheet.js';
 import { Artwork } from './Artwork.js';
-import { Overlay } from './Overlay.js';
+import { observeSongRow } from './songRowVisibility.js';
+import { SongOptions } from './SongOptions.js';
 import {
   Play,
   Pause,
   Heart,
-  Download,
-  CheckCircle2,
+  Check,
   Loader2,
   MoreHorizontal,
   Plus,
   ListPlus,
-  Trash2,
-  X,
 } from 'lucide-react';
 import { Track } from '../../types/index.js';
 import { useApp } from '../../context/AppContext.js';
 import { usePlayer } from '../../hooks/usePlayer.js';
 import { offlineManager } from '../../lib/offline/OfflineManager.js';
-import { artistRoute, albumRoute } from '../../lib/ytmusic/catalog.js';
+import { artistRoute } from '../../lib/ytmusic/catalog.js';
 import { notify } from './ToastHost.js';
 import { playUiSound } from '../../lib/uiFeedback.js';
+import { useAppearance } from '../../lib/appearance.js';
+import { cancelPlaylistTrackReveal } from '../navigation/revealPlaylistTrack.js';
 
 interface TrackRowProps {
   track: Track;
   index: number;
   tracksContext?: Track[];
   showAlbum?: boolean;
+  labelType?: string;
   reason?: string;
-  trailingAction?: React.ReactNode;
   queueSource?: import('../../types/index.js').QueueSource;
   onPlay?: () => void;
+  onSelect?: () => void;
   onRemoveFromPlaylist?: () => Promise<void>;
-}
-
-type RowObserverState = { update: (visible: boolean) => void };
-const observedRows = new Map<Element, RowObserverState>();
-let preloadObserver: IntersectionObserver | null = null;
-let viewportObserver: IntersectionObserver | null = null;
-let fastScrollUntil = 0;
-const scrollPositions = new WeakMap<Element, { top: number; time: number }>();
-function watchRowScroll(event: Event) {
-  const element = event.target;
-  if (!(element instanceof Element)) return;
-  const now = performance.now(), top = element.scrollTop, previous = scrollPositions.get(element);
-  if (previous && Math.abs(top - previous.top) > 12 && Math.abs(top - previous.top) / Math.max(1, now - previous.time) > 0.65) fastScrollUntil = now + 240;
-  scrollPositions.set(element, { top, time: now });
-}
-function observeSongRow(element: HTMLElement, update: (visible: boolean) => void) {
-  if (!preloadObserver) {
-    document.addEventListener('scroll', watchRowScroll, true);
-    preloadObserver = new IntersectionObserver(entries => { for (const entry of entries) observedRows.get(entry.target)?.update(entry.isIntersecting); }, { rootMargin: '800px 0px' });
-    viewportObserver = new IntersectionObserver(entries => { for (const entry of entries) { const row = entry.target as HTMLElement; if (!entry.isIntersecting) row.classList.remove('track-row-arriving'); else if (performance.now() < fastScrollUntil && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) row.classList.add('track-row-arriving'); } });
-  }
-  observedRows.set(element, { update }); preloadObserver.observe(element); viewportObserver!.observe(element);
-  return () => { preloadObserver?.unobserve(element); viewportObserver?.unobserve(element); observedRows.delete(element); if (!observedRows.size) { preloadObserver?.disconnect(); viewportObserver?.disconnect(); preloadObserver = null; viewportObserver = null; document.removeEventListener('scroll', watchRowScroll, true); fastScrollUntil = 0; } };
+  currentOverride?: boolean;
+  playlistAliases?: readonly string[];
 }
 
 export const TrackRow: React.FC<TrackRowProps> = (props) => {
   const holder = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
-  const [height, setHeight] = useState(68);
+  const [height, setHeight] = useState(73);
   useEffect(() => {
     const element = holder.current;
     if (!element || typeof IntersectionObserver === 'undefined') { setVisible(true); return; }
-    return observeSongRow(element, isVisible => { if (isVisible) setVisible(true); else { const measured = element.getBoundingClientRect().height; if (measured > 0) setHeight(measured); setVisible(false); } });
+    let prepared = false;
+    return observeSongRow(element, inside => {
+      if (inside === prepared) return;
+      // Preserve the height of rows with extra metadata. Untouched rows need no layout reads.
+      const measuredHeight = !inside && element.offsetHeight;
+      if (measuredHeight) setHeight(measuredHeight);
+      prepared = inside;
+      setVisible(inside);
+    });
   }, []);
-  return <div ref={holder} data-track-id={props.track.id} className="track-row-slot" onAnimationEnd={event => { if (event.target === event.currentTarget && event.animationName === 'track-row-arrive') event.currentTarget.classList.remove('track-row-arriving'); }} style={!visible ? { minHeight: height } : undefined}>{visible && <TrackRowContent {...props}/>}</div>;
+
+  return <div ref={holder} data-track-id={props.track.id} className="track-row-slot"
+    data-row-title={visible ? undefined : props.track.title} data-row-artist={visible ? undefined : props.track.artist}
+    aria-hidden={visible ? undefined : true} style={visible ? undefined : { minHeight: height }}
+    onAnimationEnd={event => {
+      if (event.target === event.currentTarget && event.animationName === 'track-row-arrive') {
+        event.currentTarget.classList.remove('track-row-arriving');
+      }
+    }}>
+    {visible && <TrackRowContent {...props} />}
+  </div>;
 };
 
 const TrackRowContent: React.FC<TrackRowProps> = ({
@@ -77,87 +74,236 @@ const TrackRowContent: React.FC<TrackRowProps> = ({
   index,
   tracksContext,
   showAlbum = true,
+  labelType,
   reason,
-  trailingAction,
   onRemoveFromPlaylist,
   onPlay,
+  onSelect,
   queueSource,
+  currentOverride,
+  playlistAliases,
 }) => {
   const {
     navigate,
     addTracksToLibrary,
+    saveLikedSong,
     isFavorite,
     toggleFavorite,
     isDownloaded,
     isDownloading,
-    downloadTrack,
-    removeDownload,
     playlists,
+    playlistTrackIds,
+    setPlaylistPickerTrack,
     addTrackToPlaylist,
     isOnline,
   } = useApp();
 
-  const { currentTrack, isPlaying, playTrack, togglePlay, playNext, addToQueue } = usePlayer();
+  const { currentTrack, isPlaying, isLoading, playTrack, togglePlay, addToQueue } = usePlayer({ progress: false, subscribeQueue: false });
 
   const [showMenu, setShowMenu] = useState(false);
-  const [menuError, setMenuError] = useState('');
-  const [removing, setRemoving] = useState(false);
-  const [downloadPulse, setDownloadPulse] = useState(0);
+  const [savingPlaylist, setSavingPlaylist] = useState(false);
+  const [playHighlight, setPlayHighlight] = useState<'requested' | 'visible' | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const swipeActionsRef = useRef<HTMLDivElement>(null);
   const swipeFrame = useRef<number | null>(null);
   useEffect(() => () => { if (swipeFrame.current !== null) cancelAnimationFrame(swipeFrame.current); }, []);
-  const [picker, setPicker] = useState(false);
-  const [notice, setNotice] = useState('');
-  useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(''), 2000); return () => clearTimeout(timer); }, [notice]);
-  const swipeSaving = useRef(false);
-  const swipeToPlaylist = async () => {
-    if (swipeSaving.current) return;
-    const destination = playlists.find(playlist => playlist.id === getSwipePlaylist());
-    if (!destination) { rememberSwipePlaylist(null); setPicker(true); return; }
-    swipeSaving.current = true;
+  const [notice, setNoticeState] = useState<{ text: string; exiting: boolean } | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const actionsResetTimer = useRef<number | null>(null);
+
+  const setNotice = (text: string) => {
+    if (noticeTimerRef.current !== null) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    if (!text) {
+      setNoticeState(null);
+      return;
+    }
+    setNoticeState({ text, exiting: false });
+  };
+
+  useEffect(() => {
+    if (!notice) return;
+    if (notice.exiting) {
+      noticeTimerRef.current = window.setTimeout(() => {
+        setNoticeState(null);
+        noticeTimerRef.current = null;
+      }, 300);
+      return () => {
+        if (noticeTimerRef.current !== null) {
+          clearTimeout(noticeTimerRef.current);
+          noticeTimerRef.current = null;
+        }
+      };
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNoticeState(prev => (prev ? { ...prev, exiting: true } : null));
+      noticeTimerRef.current = null;
+    }, 1700);
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+    };
+  }, [notice?.text, notice?.exiting]);
+
+  const resetActions = () => {
+    if (actionsResetTimer.current !== null) {
+      clearTimeout(actionsResetTimer.current);
+      actionsResetTimer.current = null;
+    }
+    const actions = swipeActionsRef.current;
+    if (actions) {
+      delete actions.dataset.direction;
+      actions.style.transition = 'none';
+      actions.style.clipPath = 'inset(0 100% 0 0)';
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (actionsResetTimer.current !== null) clearTimeout(actionsResetTimer.current);
+      if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
+  const playlistSaveInProgress = useRef(false);
+  const spotify = useAppearance().style === 'spotify';
+  const savedToPlaylist = playlistTrackIds.has(track.id) || !!playlistAliases?.some(id => playlistTrackIds.has(id))
+    || spotify && (isFavorite(track.id) || !!playlistAliases?.some(isFavorite));
+  const playlistActionLabel = savedToPlaylist ? 'Manage playlists for ' + track.title : spotify ? 'Add to Library' : 'Add ' + track.title + ' to playlist';
+
+  const addToLastPlaylist = async () => {
+    if (playlistSaveInProgress.current) return;
+    const destination = playlists.find(playlist => !playlist.savedFrom && playlist.id === getSwipePlaylist());
+    if (!destination) {
+      rememberSwipePlaylist(null);
+      setPlaylistPickerTrack(track, playlistAliases);
+      return;
+    }
+    if (destination.trackIds.includes(track.id) || playlistAliases?.some(id => destination.trackIds.includes(id))) {
+      setNotice('Already in ' + destination.title);
+      return;
+    }
+
+    playlistSaveInProgress.current = true;
+    setSavingPlaylist(true);
     try {
       await addTracksToLibrary([track]);
-      await addTrackToPlaylist(destination.id, track.id);
-      setNotice('Added to ' + destination.title);
-    } catch { notify('Couldn’t add this song. Try again.', true); }
-    finally { swipeSaving.current = false; }
-  };
-  const songGestures = useSwipeGesture({ lockHorizontal: true, maxDrag: 10000, disabled: !isOnline, onDrag: offset => { const row = rowRef.current; if (!row) return; if (swipeFrame.current !== null) cancelAnimationFrame(swipeFrame.current);
-    // Theme row fills can be translucent: only expose actions in the strip
-    // uncovered by an intentional horizontal drag, never through the row itself.
-    const actions=swipeActionsRef.current;
-    if(actions){
-      if(offset===0){delete actions.dataset.direction;actions.style.clipPath='inset(0 100% 0 0)';}
-      else{actions.dataset.direction=offset>0?'right':'left';const covered='max(0px, calc(100% - '+Math.abs(offset)+'px))';actions.style.clipPath=offset>0?'inset(0 '+covered+' 0 0)':'inset(0 0 0 '+covered+')';}
+      if (await addTrackToPlaylist(destination.id, track.id)) {
+        setNotice('Added to ' + destination.title);
+      } else {
+        if (getSwipePlaylist() === destination.id) rememberSwipePlaylist(null);
+        setPlaylistPickerTrack(track, playlistAliases);
+      }
+    } catch {
+      notify('Couldn’t add this song. Try again.', true);
+    } finally {
+      playlistSaveInProgress.current = false;
+      setSavingPlaylist(false);
     }
-    if (offset === 0) { swipeFrame.current = null; row.style.transition = 'transform .28s cubic-bezier(.2,.8,.2,1)'; row.style.transform = 'translate3d(0,0,0)'; } else { row.style.transition = 'none'; row.style.willChange = 'transform'; swipeFrame.current = requestAnimationFrame(() => { if (rowRef.current) rowRef.current.style.transform = `translate3d(${offset}px,0,0)`; swipeFrame.current = null; }); } }, exclude: 'button, a, [data-sonora-overlay]', onRight: () => { setNotice(addToQueue(track,queueSource) ? 'Added to queue' : 'Already in queue'); }, onLeft: () => { void swipeToPlaylist(); } });
+  };
+  const songGestures = useSwipeGesture({
+    lockHorizontal: true,
+    maxDrag: 10000,
+    onDrag: offset => {
+      const row = rowRef.current;
+      if (!row) return;
+      if (swipeFrame.current !== null) cancelAnimationFrame(swipeFrame.current);
+      // Theme row fills can be translucent: only expose actions in the strip
+      // uncovered by an intentional horizontal drag, never through the row itself.
+      const actions = swipeActionsRef.current;
+      if (offset === 0) {
+        swipeFrame.current = null;
+        if (!actions?.dataset.direction) return;
+        row.style.transition = 'transform .32s cubic-bezier(.22, 1, .36, 1)';
+        row.style.transform = 'translate3d(0,0,0)';
+        if (actions) {
+          if (actions.dataset.direction) {
+            actions.style.transition = 'clip-path .32s cubic-bezier(.22, 1, .36, 1)';
+            actions.style.clipPath = actions.dataset.direction === 'left' ? 'inset(0 0 0 100%)' : 'inset(0 100% 0 0)';
+            if (actionsResetTimer.current !== null) clearTimeout(actionsResetTimer.current);
+            actionsResetTimer.current = window.setTimeout(resetActions, 340);
+          } else {
+            resetActions();
+          }
+        }
+      } else {
+        if (actionsResetTimer.current !== null) {
+          clearTimeout(actionsResetTimer.current);
+          actionsResetTimer.current = null;
+        }
+        if (actions) {
+          actions.style.transition = 'none';
+          actions.dataset.direction = offset > 0 ? 'right' : 'left';
+          const covered = 'max(0px, calc(100% - ' + Math.abs(offset) + 'px))';
+          actions.style.clipPath = offset > 0 ? 'inset(0 ' + covered + ' 0 0)' : 'inset(0 0 0 ' + covered + ')';
+        }
+        row.style.transition = 'none';
+        row.style.willChange = 'transform';
+        swipeFrame.current = requestAnimationFrame(() => {
+          if (rowRef.current) rowRef.current.style.transform = `translate3d(${offset}px,0,0)`;
+          swipeFrame.current = null;
+        });
+      }
+    },
+    exclude: 'button, a, [data-sonora-overlay]',
+    onRight: () => {
+      if (!isOnline && !isDownloaded(track.id)) {
+        setNotice('Download this song to queue it offline');
+        return;
+      }
+      const added = addToQueue(track, queueSource);
+      setNotice(added ? 'Added to queue' : 'Already in queue');
+      if (added && spotify) {
+        const row = rowRef.current;
+        if (row) {
+          row.getAnimations().filter(animation => animation.id === 'song-queue-highlight').forEach(animation => animation.cancel());
+          row.animate([{ backgroundColor: 'var(--playlist-reveal-fill)' }, { backgroundColor: 'transparent' }], {
+            id: 'song-queue-highlight', duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 100 : 640, easing: 'ease-out',
+          });
+        }
+      }
+    },
+    onLeft: () => {
+      void addToLastPlaylist();
+    }
+  });
 
-  const isCurrent = currentTrack?.id === track.id;
+  const isCurrent = currentOverride ?? currentTrack?.id === track.id;
   const isCurrentlyPlaying = isCurrent && isPlaying;
+  const playbackAccepted = isCurrent && (isPlaying || isLoading);
+  useEffect(() => {
+    if (playHighlight === 'requested' && playbackAccepted) setPlayHighlight('visible');
+    else if (playHighlight === 'visible' && !isCurrent) setPlayHighlight(null);
+  }, [playHighlight, playbackAccepted, isCurrent]);
+  useEffect(() => {
+    if (!playHighlight) return;
+    const timeout = window.setTimeout(() => setPlayHighlight(null), playHighlight === 'visible' ? 400 : 1000);
+    return () => window.clearTimeout(timeout);
+  }, [playHighlight]);
   const downloaded = isDownloaded(track.id);
   const downloading = isDownloading(track.id);
   const downloadState = offlineManager.getDownloadState(track.id);
   const favorite = isFavorite(track.id);
   const unavailable=!isOnline&&!downloaded;
 
+  const activateTrack = () => {
+    if (rowRef.current) cancelPlaylistTrackReveal(rowRef.current);
+    setPlayHighlight(playbackAccepted ? null : 'requested');
+    onSelect?.();
+    if (onPlay) onPlay();
+    else if (isCurrent) togglePlay();
+    else playTrack(track, tracksContext);
+  };
+
   const handlePlayClick = (e: React.MouseEvent) => {
     if (unavailable || (e.target as HTMLElement).closest('[data-sonora-overlay]')) return;
     e.stopPropagation();
     playUiSound('tap');
-    if (onPlay) { onPlay(); return; }
-    if (isCurrent) {
-      togglePlay();
-    } else {
-      playTrack(track, tracksContext);
-    }
-  };
-
-  const handleDownloadToggle = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    playUiSound(downloaded ? 'toggle' : 'download');
-    setDownloadPulse((value) => value + 1);
-    try { if (downloaded) { await removeDownload(track.id); notify("Download removed"); } else if (!downloading) { await downloadTrack(track); notify("Added to downloads"); } } catch { notify("Couldn’t update this download. Try again.", true); }
+    activateTrack();
   };
 
   const formatBytes = (bytes: number) => bytes < 1024
@@ -178,20 +324,25 @@ const TrackRowContent: React.FC<TrackRowProps> = ({
       ref={rowRef}
       style={{touchAction:'pan-y'}}
       data-current={isCurrent}
+      data-play-selection={playHighlight === 'visible' && isCurrent ? '' : undefined}
       data-offline-unavailable={unavailable}
-      aria-disabled={unavailable}
       title={unavailable?'Download this song to play it offline':undefined}
-      onTransitionEnd={event => { if (event.target === event.currentTarget && event.propertyName === 'transform') event.currentTarget.style.willChange = ''; }}
+      onTransitionEnd={event => {
+        if (event.target === event.currentTarget && event.propertyName === 'transform') {
+          event.currentTarget.style.willChange = '';
+          resetActions();
+        }
+      }}
       {...songGestures}
       data-song-swipe
       role="group" tabIndex={unavailable?-1:0} aria-label={track.title + " by " + track.artist}
-      onKeyDown={e => { if (!unavailable && e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); if (onPlay) onPlay(); else if (isCurrent) togglePlay(); else playTrack(track, tracksContext); } }}
+      onKeyDown={e => { if (!unavailable && e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); activateTrack(); } }}
       id={`track-row-${track.id}`}
       onClick={handlePlayClick}
       className={`track-row group relative flex items-center gap-3 px-4 py-3 transition cursor-pointer select-none ${
         isCurrent
           ? 'bg-white/[0.07] text-white shadow-xs'
-          : 'hover:bg-white/[0.05] text-zinc-300 hover:text-white'
+          : 'text-zinc-300'
       }`}
     >
       {/* Index or Play indicator */}
@@ -225,12 +376,13 @@ const TrackRowContent: React.FC<TrackRowProps> = ({
           track={track}
           alt={track.album}
           className="w-full h-full object-cover"
+          thumbnail="row"
         />
       </div>
 
       {/* Track Title & Artist */}
       <div className="song-row-copy flex-1 min-w-0">
-        <div className="flex items-center gap-2">
+        <div>
           <p
             className={`text-sm font-medium truncate ${
               isCurrent ? 'text-blue-400 font-semibold' : 'text-zinc-100 group-hover:text-white'
@@ -238,14 +390,10 @@ const TrackRowContent: React.FC<TrackRowProps> = ({
           >
             {track.title}
           </p>
-          {downloaded && (
-            <span className="shrink-0 text-[10px] px-1.5 py-0.2 text-emerald-400 bg-emerald-950/60 border border-emerald-800/40 rounded-sm font-medium hidden sm:inline">
-              Offline
-            </span>
-          )}
         </div>
         <p className="text-xs text-zinc-400 truncate mt-0.5">
-          <button className="artist-link" onClick={e=>{e.stopPropagation();navigate(artistRoute(track));}}>{track.artist}</button>
+          {labelType && <span>{labelType} · </span>}
+          <button className="artist-link" onClick={e=>{e.stopPropagation();onSelect?.();navigate(artistRoute(track));}}>{track.artist}</button>
           {showAlbum && track.album && (
             <span className="text-zinc-600 hidden md:inline"> • {track.album}</span>
           )}
@@ -266,40 +414,7 @@ const TrackRowContent: React.FC<TrackRowProps> = ({
         </div>
       )}
 
-      {/* Download Action & Progress */}
       <div className="song-row-actions flex items-center gap-2 shrink-0">
-        {downloading ? (
-          <button
-            className="player-icon text-blue-400"
-            title="Cancel download"
-            aria-label="Cancel download"
-            onClick={e => { e.stopPropagation(); offlineManager.cancelDownload(track.id); notify('Download cancelled'); }}
-          >
-            <X className="w-4 h-4" />
-          </button>
-        ) : downloaded ? (
-          <button
-            key={`downloaded-${downloadPulse}`}
-            onClick={handleDownloadToggle}
-            className="p-1.5 text-emerald-400 hover:text-rose-400 rounded-lg transition active:scale-90"
-            title="Downloaded offline. Click to remove from local storage."
-          >
-            <CheckCircle2 className="w-4 h-4" />
-          </button>
-        ) : (
-          <button
-            key={`download-${downloadPulse}`}
-            onClick={handleDownloadToggle}
-            disabled={!isOnline}
-            className={`download-pop p-1.5 text-zinc-500 hover:text-white rounded-lg transition active:scale-90 ${
-              !isOnline ? 'opacity-30 cursor-not-allowed' : 'opacity-0 group-hover:opacity-100'
-            }`}
-            title={isOnline ? (downloadState?.status === 'failed' ? 'Retry download' : 'Download for offline playback') : 'Connect online to download'}
-          >
-            <Download className="w-4 h-4" />
-          </button>
-        )}
-
         {/* Favorite Heart */}
         <button
           onClick={(e) => {
@@ -318,11 +433,27 @@ const TrackRowContent: React.FC<TrackRowProps> = ({
         </button>
 
         {/* Duration */}
-        <span className={`text-xs font-mono text-zinc-500 w-10 text-right ${downloading ? 'hidden sm:inline' : ''}`}>
+        {track.duration > 0 && Number.isFinite(track.duration) && <span className={`text-xs font-mono text-zinc-500 w-10 text-right ${downloading ? 'hidden sm:inline' : ''}`}>
           {formatDuration(track.duration)}
-        </span>
+        </span>}
 
-        {trailingAction}
+        <button
+          className="song-row-playlist-action"
+          data-saved={savedToPlaylist}
+          title={playlistActionLabel}
+          aria-label={playlistActionLabel}
+          disabled={savingPlaylist}
+          onClick={event => {
+            event.stopPropagation();
+            if (savedToPlaylist) setPlaylistPickerTrack(track, playlistAliases);
+            else if (spotify) void saveLikedSong(track).then(() => notify('Added to Liked Songs')).catch(() => notify('Couldn’t save this song.', true));
+            else void addToLastPlaylist();
+          }}
+        >
+          {savingPlaylist ? <Loader2 size={18} className="animate-spin" aria-hidden="true" />
+            : savedToPlaylist ? <span className="spotify-save-check" aria-hidden="true"><Check size={20} strokeWidth={2.5}/></span>
+            : <Plus size={20} aria-hidden="true" />}
+        </button>
 
         {/* Context Menu Button */}
         <div className="relative">
@@ -338,25 +469,20 @@ const TrackRowContent: React.FC<TrackRowProps> = ({
           </button>
 
 
-          {showMenu && <Overlay isOpen onClose={() => setShowMenu(false)} label={"Options for " + track.title}>
-            <div className="song-menu-actions w-full p-5 space-y-1 text-sm text-zinc-200" onClick={e => e.stopPropagation()}>
-              <header className="song-menu-header"><Artwork track={track}/><div><strong>{track.title}</strong><small>{track.artist}</small></div><button className="player-icon" aria-label="Close song options" onClick={() => setShowMenu(false)}><X size={20}/></button></header>
-              <button onClick={async () => { try { await addTracksToLibrary([track]); await toggleFavorite(track.id); setShowMenu(false); notify(favorite ? 'Removed from liked songs' : 'Saved to liked songs'); } catch { setMenuError('Couldn’t save this song. Try again.'); } }} className="w-full flex items-center px-2.5 rounded-lg hover:bg-white/10"><Heart size={19} fill={favorite ? 'currentColor' : 'none'}/><span>{favorite ? 'Remove from Liked Songs' : 'Save to Liked Songs'}</span></button>
-              <button onClick={() => { playNext(track,queueSource); setShowMenu(false); notify('Playing next'); }} className="w-full flex items-center px-2.5 rounded-lg hover:bg-white/10"><Play size={19}/><span>Play Next</span></button>
-              <button onClick={() => { const added = addToQueue(track,queueSource); setShowMenu(false); notify(added ? 'Added to queue' : 'Already in queue'); }} className="w-full flex items-center px-2.5 rounded-lg hover:bg-white/10"><ListPlus size={19}/><span>Add to Queue</span></button>
-              <button onClick={()=>{setShowMenu(false);navigate(artistRoute(track));}} className="w-full flex items-center px-2.5 rounded-lg hover:bg-white/10"><span className="menu-catalog-symbol" aria-hidden="true">↗</span><span>Go to artist</span></button>
-              {track.album && !["YouTube Music","YouTube Video"].includes(track.album) && <button onClick={()=>{setShowMenu(false);navigate(albumRoute(track));}} className="w-full flex items-center px-2.5 rounded-lg hover:bg-white/10"><span className="menu-catalog-symbol" aria-hidden="true">◉</span><span>Go to album</span></button>}
-              <button onClick={() => { setShowMenu(false); setPicker(true); }} className="w-full flex items-center px-2.5 rounded-lg hover:bg-white/10"><Plus size={19}/><span>Add to Playlist</span></button>
-              <button disabled={!isOnline && !downloaded && !downloading} onClick={async e => { if(downloading){offlineManager.cancelDownload(track.id);notify('Download cancelled');}else await handleDownloadToggle(e);setShowMenu(false); }} className="w-full flex items-center px-2.5 rounded-lg hover:bg-white/10"><Download size={19}/><span>{downloading ? 'Cancel download' : downloaded ? 'Remove Offline File' : 'Download song'}</span></button>
-              {onRemoveFromPlaylist && <button disabled={removing} onClick={async () => { setRemoving(true); setMenuError(''); try { await onRemoveFromPlaylist(); setShowMenu(false); notify('Removed from playlist'); } catch { setMenuError('Could not remove this song. Please try again.'); setRemoving(false); } }} className="w-full flex items-center px-2.5 rounded-lg text-rose-300 hover:bg-white/10"><Trash2 size={19}/><span>{removing ? 'Removing…' : 'Remove from playlist'}</span></button>}
-              {menuError && <p role="alert" className="px-2.5 text-rose-300">{menuError}</p>}
-            </div>
-          </Overlay>}
+          {showMenu && <SongOptions track={track} playlistAliases={playlistAliases} onClose={() => setShowMenu(false)} onSelect={onSelect}
+            queueSource={queueSource} onRemoveFromPlaylist={onRemoveFromPlaylist}/>}
         </div>
       </div>
       {downloading && <span className="row-download-meter" role="progressbar" aria-label={"Download progress for " + track.title} aria-valuemin={0} aria-valuemax={100} aria-valuenow={downloadState?.progress || 0}><span style={{width: Math.max(2,downloadState?.progress || 0) + "%"}}/></span>}
-      {notice && <span role="status" className="song-notice">{notice}</span>}
-      {picker && <AddToPlaylistSheet track={track} isOpen onClose={() => setPicker(false)} />}
-    </div></div>
+      {notice && (
+        <span
+          role="status"
+          className={`song-notice${notice.exiting ? ' song-notice-leaving' : ' song-notice-entering'}`}
+        >
+          <span className="song-notice-content">{notice.text}</span>
+        </span>
+      )}
+    </div>
+    </div>
   );
 };

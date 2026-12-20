@@ -5,22 +5,28 @@ import { usePlayer } from '../hooks/usePlayer.js';
 import { TrackRow } from '../components/common/TrackRow.js';
 import { offlineManager } from '../lib/offline/OfflineManager.js';
 
+import type { Track } from '../types/index.js';
+import { LIKED_PLAYLIST_ID as collectionId } from '../lib/likedSongs.js';
+
 export const LikedSongsView: React.FC = () => {
   const { navigate, displayTracks: tracks, favorites, isOnline, downloadTrack } = useApp();
-  const { playTrack, setQueue } = usePlayer();
 
-  const likedTracks = tracks.filter((t) => favorites.has(t.id));
+  const player = usePlayer({ progress: false, subscribeQueue: false });
+  const byId = new Map<string, Track>(tracks.map(track => [track.id, track]));
+  const likedTracks = [...favorites].reverse().flatMap(id => {
+    const track = byId.get(id);
+    return track ? [track] : [];
+  });
+  const playable = likedTracks.filter(track => isOnline || offlineManager.isTrackDownloaded(track.id));
+  const playing = player.playlistId === collectionId && (player.isPlaying || player.isLoading);
   const allDownloaded =
     likedTracks.length > 0 &&
     likedTracks.every((t) => offlineManager.isTrackDownloaded(t.id));
 
-  const handlePlayAll = (shuffle = false) => {
-    if (likedTracks.length === 0) return;
-    const queue = likedTracks.filter(track=>isOnline||offlineManager.isTrackDownloaded(track.id));
-    if(!queue.length)return;
-    if(shuffle)for(let i=queue.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[queue[i],queue[j]]=[queue[j],queue[i]];}
-    setQueue(queue, queue[0]);
-    playTrack(queue[0], queue);
+  const handlePlayAll = (shuffle = false, startTrack?: (typeof likedTracks)[number]) => {
+    if (!playable.length) return;
+    if (!shuffle && !startTrack && playing) player.togglePlay();
+    else void player.playPlaylist(collectionId, playable, shuffle, startTrack);
   };
 
   const handleDownloadAll = async () => {
@@ -54,7 +60,7 @@ export const LikedSongsView: React.FC = () => {
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 pt-3">
             <button
               onClick={() => handlePlayAll(false)}
-              disabled={likedTracks.length === 0}
+              disabled={!playable.length}
               className="px-5 py-2.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 font-semibold text-xs flex items-center gap-2 transition shadow-lg disabled:opacity-40"
             >
               <Play className="w-4 h-4 fill-current ml-0.5" />
@@ -63,7 +69,7 @@ export const LikedSongsView: React.FC = () => {
 
             <button
               onClick={() => handlePlayAll(true)}
-              disabled={likedTracks.length === 0}
+              disabled={!playable.length}
               className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-medium text-xs flex items-center gap-2 border border-zinc-700 transition disabled:opacity-40"
             >
               <Shuffle className="w-4 h-4" />
@@ -106,6 +112,7 @@ export const LikedSongsView: React.FC = () => {
               track={track}
               index={idx}
               tracksContext={likedTracks}
+              onPlay={() => player.currentTrack?.id === track.id ? player.togglePlay() : handlePlayAll(false, track)}
             />
           ))
         )}

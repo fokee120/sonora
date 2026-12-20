@@ -11,7 +11,7 @@ async function setup(page:Page){
  await page.evaluate(async track=>{const d='/src/lib/db.ts',c='/src/lib/offline/AudioCache.ts';await(await import(c)).audioCache.setLimit(0);const {dbService}=await import(d);await dbService.saveTracks([track]);await dbService.addHistory(track.id);},track);
  await page.reload();await expect(page.getByTestId('recently-played').locator('.track-row')).toBeVisible();
 }
-async function settings(page:Page){await page.getByRole('button',{name:'Settings',exact:true}).click();await expect(page.getByRole('heading',{name:'Appearance',exact:true})).toBeVisible();}
+async function settings(page:Page){await page.getByRole('button',{name:'Settings',exact:true}).click();await page.getByRole('button',{name:'Appearance',exact:true}).click();await expect(page.getByRole('heading',{name:'Appearance',exact:true})).toBeVisible();}
 test('theme presets, custom colors and local photo settings persist through reload',async({page})=>{
  await setup(page);await settings(page);await page.getByRole('button',{name:'Velvet colors'}).click();await expect(page.locator('html')).toHaveAttribute('data-theme','violet');
  await page.getByLabel('Accent color',{exact:true}).fill('#f5aa55');await page.getByLabel('Background color',{exact:true}).fill('#191022');
@@ -26,12 +26,12 @@ test('theme presets, custom colors and local photo settings persist through relo
  await page.getByRole('button',{name:'Remove photo',exact:true}).click();await expect(page.locator('html')).toHaveAttribute('data-photo','false');await page.reload();await expect(page.locator('html')).toHaveAttribute('data-photo','false');
 });
 test('Settings edge swipe tracks the pointer and returns to its Home preview',async({page})=>{
- await setup(page);await settings(page);
+ await setup(page);await page.getByRole('button',{name:'Settings',exact:true}).click();
  await page.mouse.move(10,300);await page.mouse.down();await page.mouse.move(145,300,{steps:10});
  await expect.poll(()=>page.locator('#main-content-scroll').evaluate(e=>new DOMMatrix(getComputedStyle(e).transform).m41)).toBeGreaterThan(100);
  const top=await page.locator('[aria-hidden="true"] #home-view h1').evaluate(e=>e.getBoundingClientRect().top);
  await page.mouse.up();await expect(page.locator('#settings-view')).toHaveCount(0);expect(Math.abs(await page.locator('#home-view h1').evaluate(e=>e.getBoundingClientRect().top)-top)).toBeLessThan(2);
- await settings(page);await page.getByText('made by enzo',{exact:true}).scrollIntoViewIfNeeded();await expect(page.getByText('made by enzo',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Settings',exact:true}).click();await page.getByText('made by enzo',{exact:true}).scrollIntoViewIfNeeded();await expect(page.getByText('made by enzo',{exact:true})).toBeVisible();
 });
 test('the queued notice has square row corners',async({page})=>{
  await setup(page);const row=page.getByTestId('recently-played').locator('.track-row'),b=(await row.getByText('Aphrodite',{exact:true}).boundingBox())!;const x=b.x+10,y=b.y+b.height/2;

@@ -1,12 +1,17 @@
 import {test,expect} from '@playwright/test';
 test.use({serviceWorkers:'block',viewport:{width:440,height:956},timezoneId:'Asia/Baghdad'});
 const track={id:'weekly-fixture',title:'After midnight',artist:'Sonora ensemble',album:'Night sessions',genre:'Jazz',duration:180,cloudKey:'',source:'ytmusic',sourceId:'fixture'};
-test('Saturday release freezes, weekend features first, Monday archives, popup only once',async({page})=>{
- await page.clock.install({time:new Date('2026-10-24T00:00:00Z')});await page.route('**/api/**',r=>r.fulfill({json:{songs:[],tracks:[],artists:[],albums:[]}}));await page.goto('/');await page.evaluate(async track=>{const p='/src/lib/db.ts';const {getDB,dbService}=await import(p);await dbService.saveTracks([track]);const db=await getDB();for(let i=0;i<6;i++)await db.put('history',{id:'week-'+i,trackId:track.id,track,playedAt:Date.parse('2026-10-20T12:00:00Z')+i});},track);await page.reload();await page.clock.runFor(1500);
+test('Saturday release freezes, stays featured on Monday and opens from the notice once',async({page})=>{
+ await page.clock.install({time:new Date('2026-10-23T18:00:00Z')});await page.route('**/api/**',r=>r.fulfill({json:new URL(r.request().url()).pathname==='/api/account/session'?{profile:{uid:'weekly-recap-fixture'},expiresAt:Date.parse('2026-12-01T00:00:00Z')}:{status:'ok',unchanged:true,songs:[],tracks:[],artists:[],albums:[]}}));await page.goto('/');await page.getByRole('navigation',{name:'Main navigation'}).waitFor();await page.evaluate(async track=>{const p='/src/lib/db.ts';const {getDB,dbService}=await import(p);await dbService.saveTracks([track]);const db=await getDB();for(let i=0;i<6;i++)await db.put('history',{id:'week-'+i,trackId:track.id,track,playedAt:Date.parse('2026-10-20T12:00:00Z')+i});window.dispatchEvent(new Event('sonora:history-changed'));},track);await page.clock.setSystemTime(new Date('2026-10-24T00:00:00Z'));await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  const notice=page.getByRole('dialog',{name:'Your weekly recap is ready'});await expect(notice).toBeVisible();await notice.getByRole('button',{name:'See my week'}).click();await page.clock.runFor(500);
  const weekly=page.locator('.recap-editions>.recap-edition-weekly');await expect(weekly.locator('.recap-edition-totals')).toContainText('6');expect(await weekly.evaluate(e=>e===e.parentElement!.firstElementChild)).toBe(true);
+ await expect(weekly.locator('.recap-date-weekdays')).toHaveText('18 – 24');
+ await expect(weekly.locator('.recap-date-full')).toBeHidden();
+ await expect(page.locator('.recap-edition-daily .recap-date-weekdays')).toHaveText('24');
+ await page.evaluate(async()=>{const p='/src/lib/appearance.ts';(await import(p)).chooseTheme('aero');});
+ await expect(weekly.locator('[data-studio="weekly-recap-artist-heading"]')).toHaveCSS('justify-content','center');
  await page.evaluate(async track=>{const p='/src/lib/db.ts';const {dbService}=await import(p);await dbService.addHistory(track.id,track);},track);await page.clock.runFor(200);await expect(weekly.locator('.recap-edition-totals')).toContainText('6');
- await page.clock.setSystemTime(new Date('2026-10-25T21:05:00Z'));await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await expect(weekly).toHaveCount(0);await page.getByRole('button',{name:/Previous weekly recaps/}).click();await expect(page.locator('.weekly-archive .recap-edition-totals')).toContainText('6');await expect(notice).toHaveCount(0);
+ await page.clock.setSystemTime(new Date('2026-10-25T21:05:00Z'));await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await expect(weekly.locator('.recap-edition-totals')).toContainText('6');await expect(weekly.getByRole('region',{name:'Plays by day'})).toBeVisible();await expect(notice).toHaveCount(0);
  await page.evaluate(async()=>{const p='/src/lib/appearance.ts';(await import(p)).chooseTheme('retro');});
  for(const width of [320,440,1280]){await page.setViewportSize({width,height:956});expect(await page.locator('#recap-view').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1);}
 });

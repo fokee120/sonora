@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createDownloadStaging, removeDownloadStaging } from './DownloadStaging.js';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
@@ -31,7 +32,7 @@ async function ffmpeg(args: string[], signal: AbortSignal): Promise<string> {
 }
 
 // Reuse full packet decoding for disk-backed direct files without copying them.
-export async function finalizeFile(raw: string, path: string, expectedDuration: number, format: 'webm' | 'mp3', signal: AbortSignal, transcodeWebm = false): Promise<{ duration: number; size: number }> {
+export async function finalizeFile(raw: string, path: string, expectedDuration: number, format: 'webm' | 'mp3', signal: AbortSignal, transcodeWebm = false, sourcePrecision = 0): Promise<{ duration: number; size: number }> {
   if (!Number.isFinite(expectedDuration) || expectedDuration <= 0) throw new Error('Invalid source duration');
   const available = 256 * 1024 * 1024 - (await stat(raw)).size;
   if (available <= 0) throw new Error('Download exceeds 256 MiB disk limit');
@@ -40,7 +41,7 @@ export async function finalizeFile(raw: string, path: string, expectedDuration: 
   const progress = await ffmpeg(['-xerror', '-i', path, '-map', '0:a:0', '-progress', 'pipe:1', '-f', 'null', '-'], signal);
   const times = [...progress.matchAll(/out_time_us=(\d+)/g)];
   const duration = Number(times.at(-1)?.[1]) / 1e6;
-  const tolerance = Math.max(0.35, Math.min(1, expectedDuration * 0.005));
+  const tolerance = Math.max(0.35, Math.min(1, expectedDuration * 0.005), sourcePrecision + 0.1);
   if (!Number.isFinite(duration) || Math.abs(duration - expectedDuration) > tolerance) throw new Error(`Incomplete audio duration: decoded ${duration}s; expected ${expectedDuration}s`);
   const size = (await stat(path)).size;
   if (!size) throw new Error('Empty finalized audio download');
@@ -49,10 +50,8 @@ export async function finalizeFile(raw: string, path: string, expectedDuration: 
 }
 
 export async function finalizeDownload(chunks: AsyncGenerator<Buffer>, receipt: CaptureReceipt, format: 'webm' | 'mp3', signal: AbortSignal): Promise<DownloadArtifact> {
-  const root = resolve('.sonora/downloads');
-  await mkdir(root, { recursive: true });
-  const directory = await mkdtemp(join(root, 'download-'));
-  const dispose = () => rm(directory, { recursive: true, force: true });
+  const directory = await createDownloadStaging('download');
+  const dispose = () => removeDownloadStaging(directory);
   try {
     const raw = join(directory, 'capture.webm'), path = join(directory, `audio.${format}`);
     let bytes = 0;

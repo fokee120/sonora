@@ -123,7 +123,7 @@ export function parsePublicSpotifyPlaylist(html: string, id: string) {
     .map((track: any) => ({ item: { name: track.title, album:{name:track.album?.name||track.albumName||undefined}, artists: [{ name: track.subtitle || 'Unknown Artist' }], duration_ms: track.duration } }));
   if (!items.length) throw fail('This Spotify public preview contains no songs. Private playlists need a connected Spotify account.', 422);
   return { name: entity.title || entity.name || 'Spotify playlist', items: { items },
-    warning: `Spotify's public preview supplied ${items.length} songs. This may be only part of the playlist; check the count before matching. No Spotify login or Premium is needed for this preview.` };
+    warning: `Spotify's public preview supplied ${items.length} ${items.length === 1 ? 'song' : 'songs'}. This may be only part of the playlist; check the count before matching. No Spotify login or Premium is needed for this preview.` };
 }
 
 export async function fetchPublicSpotifyPlaylist(id: string, fetcher: typeof fetch = fetch) {

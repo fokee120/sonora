@@ -3,9 +3,13 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {fullscreenVideoCache} from './src/lib/offline/fullscreenVideos.js';
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  const timestamp = new Date().toISOString().slice(0, 19).replace('T', '.').replace(/:/g, '').replace(/-/g, '.');
+  const version = process.env.SONORA_BUILD_VERSION || (command === 'serve' ? 'dev' : timestamp);
   return {
+    define: { 'import.meta.env.VITE_SONORA_VERSION': JSON.stringify(version) },
     plugins: [
       react(),
       tailwindcss(),
@@ -46,13 +50,19 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['/offline-audio-worker.js', '/download-backup-worker.js'],
           clientsClaim: true,
           skipWaiting: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,ttf,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,ttf,woff,woff2,webp}', 'themes/aero/intro.m4a'],
           cleanupOutdatedCaches: true,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api/],
+          navigateFallbackDenylist: [/^\/api/, /^\/share\/song\//, /^\/prism(?:\/|$)/, /^\/offline-video\//, /^\/offline-audio\//, /^\/offline-backup\//],
           runtimeCaching: [
+            {
+              urlPattern: ({ url, sameOrigin }) => sameOrigin && /^\/offline-video\/[\w-]{11}\.mp4$/.test(url.pathname),
+              handler: 'CacheOnly',
+              options: { cacheName: fullscreenVideoCache, rangeRequests: true },
+            },
             {
               urlPattern: ({ request }) =>
                 request.destination === 'style' ||

@@ -1,0 +1,113 @@
+.recap-edition-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 14px; }
+.recap-edition-controls > .recap-edition-date { max-width: 100%; margin: 0; }
+.recap-edition .recap-share-trigger { flex: none; min-height: 44px; }
+.recap-edition-controls + .recap-edition-note { margin: 0 0 12px; }
+
+#recap-share-dialog {
+  max-width: 430px;
+  padding: clamp(12px, 4vw, 20px);
+}
+
+.recap-share {
+  display: grid;
+  gap: .75rem;
+  min-width: 0;
+}
+
+.recap-share-heading,
+.recap-share-color,
+.recap-share-styles,
+.recap-share-actions {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+}
+
+.recap-share-heading,
+.recap-share-color {
+  justify-content: space-between;
+}
+
+.recap-share-heading h2,
+.recap-share [role="alert"] {
+  margin: 0;
+}
+.recap-share-heading h2 {
+  font-size: 1.18rem;
+  font-weight: 650;
+}
+
+.recap-share-styles > button {
+  flex: 1 1 0;
+  justify-content: center;
+  padding-inline: .4rem;
+  white-space: nowrap;
+}
+
+.recap-share-styles > button[aria-pressed="true"] {
+  background: var(--selected);
+  outline: 2px solid var(--accent-readable);
+  outline-offset: -3px;
+}
+
+.recap-share-color input[type="color"] {
+  inline-size: 52px;
+  block-size: 36px;
+  min-block-size: 0;
+  padding: 2px;
+  cursor: pointer;
+}
+
+.recap-share-preview {
+  display: grid;
+  place-items: center;
+  justify-self: center;
+  width: min(100%, 305px, 26dvh);
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #151824;
+  color: #fff;
+}
+
+.recap-share-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-touch-callout: default;
+}
+
+.recap-share-preview p {
+  margin: .45rem;
+  display: grid;
+  justify-items: center;
+  gap: .55rem;
+  font-size: .85rem;
+  text-align: center;
+}
+
+.recap-share-actions {
+  justify-content: center;
+}
+
+.recap-share-actions .action-button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+}
+
+.recap-share-touch-hint {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .recap-share-actions .recap-share-save { display: none; }
+  .recap-share-touch-hint { display: inline; }
+}
+
+@media (max-height: 510px) and (orientation: landscape) {
+  .recap-share-preview { width: min(100%, 180px); }
+}
