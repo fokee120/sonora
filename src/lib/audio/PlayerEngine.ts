@@ -11,8 +11,10 @@ import { Track, PlayerState, RepeatMode, QueueItem, QueueSource } from '../../ty
 import { offlineAudioRangeURL } from '../offline/offlineAudioRange.js';
 import { offlineManager } from '../offline/OfflineManager.js';
 import { dbService, getDB } from '../db.js';
-import { youtubeNativeStreamUrl, youtubeStreamUrl } from './audioSource.js';
-import { isYoutubeTrack } from '../ytmusic/youtubeMusic.js';
+import { resolveTrackStreamUrl, youtubeNativeStreamUrl, youtubeStreamUrl } from './audioSource.js';
+import { LOCAL_ONLY } from '../localOnly.js';
+import { createAudioElement, isNativePlayerAvailable, setNativeRemoteCommandHandler, SonoraAudio } from '../nativePlayer.js';
+import { isYoutubeTrack, youtubeVideoId } from '../ytmusic/youtubeMusic.js';
 import { logPerf, perfNow } from '../perf.js';
 import { cacheArtwork, highQualityArtwork, readArtwork } from '../artwork.js';
 import { reportMediaControls, observeRemoteResume } from './mediaControlsDiagnostics.js';
@@ -168,6 +170,7 @@ export class PlayerEngine {
   private silentClockSecond = -1;
 
   private primeSilentContext(): void {
+    if (isNativePlayerAvailable()) return; // native session needs no silent loop
     if (this.together || !isIOS() || !silentPauseEnabled() || this.previewSession || !('mediaSession' in navigator)
       || (navigator as any).audioSession?.state === 'interrupted') return;
     void preparePausedArtwork(document.documentElement.dataset.style || 'classic');
@@ -306,6 +309,7 @@ export class PlayerEngine {
     if (track.source === 'podcast') void dbService.setSetting('podcast:position:' + track.id, value.position).catch(() => {});
   }
   private prepareResumeBuffer():void{
+    if (LOCAL_ONLY) return; // resume re-resolves / reopens the file directly
     const track=this.state.currentTrack;
     if(!isIOS()||!track||this.currentObjectUrl||!this.sourceAssigned||this.state.isPlaying||this.resumeRead||this.resumeBuffer?.id===track.id)return;
     const controller=this.loadController;
@@ -439,7 +443,7 @@ export class PlayerEngine {
   private canPlayOffline(track:Track|undefined){return !!track&&(isServerOnline()||offlineManager.isTrackDownloaded(track.id));}
   private constructor() {
     this.configureNativeAudioSession();
-    this.audio = new Audio();
+    this.audio = createAudioElement();
     this.audio.preload = 'metadata';
     this.equalizer.useElement(this.audio);
     window.addEventListener('sonora:crossfade-changed', () => {
@@ -460,6 +464,19 @@ export class PlayerEngine {
     });
     this.setupAudioListeners();
     this.setupMediaSession();
+    if (isNativePlayerAvailable()) {
+      // Lock-screen / Control Center commands arrive from the native
+      // plugin instead of Media Session; queue logic stays here.
+      setNativeRemoteCommandHandler(({ command, position }) => {
+        switch (command) {
+          case 'play': void this.play(); break;
+          case 'pause': this.pause(); break;
+          case 'next': if (!this.state.isLoading && !this.authorizingLoad) this.next(); break;
+          case 'previous': if (!this.state.isLoading && !this.authorizingLoad) this.previous(); break;
+          case 'seek': if (typeof position === 'number') this.seekFromMediaSession(position); break;
+        }
+      });
+    }
 
     this.restorePersistedState();
     subscribeConnection(()=>{if(this.together||isServerOnline()||!this.state.currentTrack||this.canPlayOffline(this.state.currentTrack))return;
@@ -880,6 +897,7 @@ export class PlayerEngine {
   }
 
   private setupMediaSession(force=false): void {
+    if (isNativePlayerAvailable()) return; // MPRemoteCommandCenter in plugin
     if (this.awaitingNativeStart || remoteMediaSessionActive()) return;
     if (!('mediaSession' in navigator)) { reportMediaControls('unavailable'); return; }
 
@@ -973,6 +991,14 @@ export class PlayerEngine {
   }
 
   private updateMediaSessionMetadata(track: Track): void {
+    if (isNativePlayerAvailable()) {
+      void SonoraAudio.setNowPlaying({
+        title: track.title, artist: track.artist, album: track.album,
+        artworkUrl: track.artworkUrl ? highQualityArtwork(track.artworkUrl) : undefined,
+        duration: track.duration || undefined,
+      }).catch(() => {});
+      return;
+    }
     if (this.awaitingNativeStart && this.sourceAssigned &&
         (this.state.playbackSource !== 'local' || this.previewSession || this.together)) {
       this.awaitingNativeStart = false;
@@ -1026,6 +1052,7 @@ export class PlayerEngine {
   }
 
   private updateMediaSessionPlaybackState(state: 'playing' | 'paused' | 'none', reactivate = false): void {
+    if (isNativePlayerAvailable()) return;
     if (this.awaitingNativeStart || remoteMediaSessionActive() || !('mediaSession' in navigator)) return;
     try {
       const session = navigator.mediaSession;
@@ -1039,6 +1066,7 @@ export class PlayerEngine {
   }
 
   private updateMediaSessionPosition(): void {
+    if (isNativePlayerAvailable()) return; // plugin publishes position
     if(this.awaitingNativeStart || this.silentPause || remoteMediaSessionActive())return;
     if (!('mediaSession' in navigator)) return;
     try {
@@ -1190,7 +1218,7 @@ export class PlayerEngine {
   }
 
   private maybeCrossfade() {
-    if (this.together) return;
+    if (this.together || LOCAL_ONLY) return; // native crossfadeTo wiring is Stage 3
     const remaining = this.remainingForCrossfade();
     if (!Number.isFinite(remaining) || remaining <= .15 || remaining > this.fadeSeconds + 20) return;
     if (this.currentQueueIndex + 1 >= this.queue.length) this.extendWithRecommendations();
@@ -1200,7 +1228,7 @@ export class PlayerEngine {
     if (!candidate) {
       if (this.fadeAttempt === next.queueId) return;
       this.fadeAttempt = next.queueId;
-      const audio = new Audio();
+      const audio = createAudioElement();
       audio.preload = 'auto';
       audio.volume = this.state.isMuted ? 0 : this.state.volume;
       if (audio instanceof HTMLAudioElement) audio.setAttribute('playsinline', '');
@@ -1272,6 +1300,7 @@ export class PlayerEngine {
    * A complete validated MP3 avoids opening a fresh live recorder/decoder at EOF.
    * Memory only: never marked downloaded or saved to the user's offline library. */
   private prepareNextStream(requestedTrack?: Track): void {
+    if (LOCAL_ONLY) return; // native preloadNext replaces blob prebuffering (Stage 3)
     if (this.previewSession) return;
     if (!requestedTrack && !this.state.currentTrack) return;
     const next = requestedTrack ?? (this.state.repeatMode === 'one' ? undefined : this.selectNext()?.item.track);
@@ -1553,7 +1582,7 @@ export class PlayerEngine {
       this.currentObjectUrl = transition.candidate.url;
     } else if ((!isIOS() && !this.together) || this.equalizer.needsNativeElement(previousAudio, podcast)) {
       previousAudio.pause();
-      this.audio = new Audio();
+      this.audio = createAudioElement();
       previousAudio.removeAttribute('src');
       previousAudio.load();
       if (previousAudio instanceof HTMLAudioElement) previousAudio.remove();
@@ -1634,7 +1663,7 @@ export class PlayerEngine {
       // A lock-screen skip may arrive before prebuffering finishes. Join that
       // preparation instead of opening a competing live stream that stays silent
       // in the background. Rapid skips are guarded by the current load controller.
-      if (!this.previewSession?.clip && !this.together && isIOS() && !(recovery && previousTrack?.id === track.id)
+      if (!LOCAL_ONLY && !this.previewSession?.clip && !this.together && isIOS() && !(recovery && previousTrack?.id === track.id)
         && !retainedSource
         && (document.visibilityState === 'hidden' || this.preparingNext?.id === track.id)) {
         this.prepareNextStream(track);
@@ -1681,6 +1710,26 @@ export class PlayerEngine {
       reportMediaControls('handoff', { source: offlineManager.isTrackDownloaded(track.id) ? 'local' : 'cloud', prepared: 'no', visibility: document.visibilityState });
       // Check if we have the track downloaded locally in IndexedDB
       const isDownloaded = offlineManager.isTrackDownloaded(track.id);
+      if (isDownloaded && LOCAL_ONLY) {
+        // Play the sandbox .m4a in place (native plugin path or
+        // convertFileSrc URL) instead of loading bytes into a Blob.
+        const fileUrl = await offlineManager.audioStorage.getPlaybackUrl(track.id);
+        controller.signal.throwIfAborted();
+        if (fileUrl && !fileUrl.startsWith('blob:')) {
+          this.currentObjectUrl = fileUrl;
+          this.state.playbackSource = 'local';
+          this.sourceOffset = 0;
+          this.nativeSeekOnMetadata = offset;
+          this.sourceAssigned = true;
+          this.audio.src = fileUrl;
+          this.updateMediaSessionMetadata(track);
+          if (!this.wantsPlayback || this.nativeSeekOnMetadata > 0) return;
+          await this.startTogetherAudio(this.audio);
+          if (controller.signal.aborted) return;
+          this.notifyState();
+          return;
+        }
+      }
       if (isDownloaded) {
         const localBlob = await offlineManager.audioStorage.get(track.id);
         controller.signal.throwIfAborted();
@@ -1724,15 +1773,26 @@ export class PlayerEngine {
         this.audio.src = this.currentObjectUrl ?? url;
         if (isIOS()) this.updateMediaSessionMetadata(track);
       } else if (isYoutubeTrack(track)) {
-        this.nativeOnlineStream = isIOS() || !!this.together;
-        this.sourceAssigned = true;
+        this.nativeOnlineStream = LOCAL_ONLY || isIOS() || !!this.together;
         playbackTiming('assign_src', this.audio);
-        if (this.nativeOnlineStream) {
+        if (LOCAL_ONLY) {
+          // Resolve the googlevideo m4a on-device, then hand the URL to
+          // the native plugin (or WKWebView <audio> until it lands).
+          this.sourceOffset = 0;
+          this.nativeSeekOnMetadata = this.pendingSeek ?? offset;
+          this.pendingSeek = null;
+          const streamUrl = await resolveTrackStreamUrl(track, controller.signal);
+          controller.signal.throwIfAborted();
+          this.sourceAssigned = true;
+          this.audio.src = streamUrl;
+        } else if (this.nativeOnlineStream) {
+          this.sourceAssigned = true;
           this.sourceOffset = 0;
           this.nativeSeekOnMetadata = this.pendingSeek ?? offset;
           this.pendingSeek = null;
           this.audio.src = youtubeNativeStreamUrl(track);
         } else {
+          this.sourceAssigned = true;
           const seekQuery = this.seekHandoff ? '&seekRevision=' + (++this.seekRevision) : '';
           this.audio.src = youtubeStreamUrl(track, offset) + seekQuery;
           if (seekQuery) {
@@ -1809,6 +1869,12 @@ export class PlayerEngine {
       this.armLoadingTimeout();
       this.notifyState();
       if (isYoutubeTrack(track)) {
+        if (LOCAL_ONLY) {
+          // 403/410 policy: cached googlevideo URL is IP-bound/expired —
+          // invalidate and re-resolve once, resuming at this position.
+          const { invalidateResolvedStream } = await import('../innertube/resolver.js');
+          invalidateResolvedStream(youtubeVideoId(track));
+        }
         void this.loadTrack(track, undefined, this.state.currentTime, true);
         return;
       }

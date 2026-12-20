@@ -1,3 +1,4 @@
+import { LOCAL_ONLY } from '../localOnly.js';
 // Temporary first-party diagnostics for the installed iOS playback-control issue.
 // No song names, library contents, user identifiers or playback URLs are sent.
 // Server diagnostic schema version, independent of the app build.
@@ -5,6 +6,7 @@ const build = 'track-controls-4';
 let sent = 0;
 let lastRegistration = '';
 export function reportMediaControls(event: string, details: Record<string, string> = {}) {
+  if (LOCAL_ONLY) return;
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent)
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (!ios || sent >= 512) return;

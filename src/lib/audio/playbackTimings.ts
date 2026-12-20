@@ -1,3 +1,4 @@
+import { LOCAL_ONLY } from '../localOnly.js';
 const detailed = import.meta.env.VITE_SHOW_AUDIO_BACKEND === 'true';
 let trace = '';
 let started = 0;
@@ -13,6 +14,7 @@ export function beginPlaybackTiming() {
 export function playbackTrace() { return trace; }
 
 export function playbackTiming(event: string, audio?: HTMLAudioElement, target?: number) {
+  if (LOCAL_ONLY) return; // telemetry to own server: dropped local-only
   const elapsedMs = Math.round(performance.now() - started);
   const initialPlay = event === 'playing' && !hasPlayed;
   if (initialPlay) hasPlayed = true;

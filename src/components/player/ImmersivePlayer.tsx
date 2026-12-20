@@ -9,7 +9,7 @@ import {Minimize2,Loader2,FileText,Play,Pause,SkipBack,SkipForward,Shuffle,Repea
 import {useSongLyrics,type SongLyrics} from '../../lib/lyrics.js';
 import {getFullscreenVideoPreference,getOfflineFullscreenVideos,setFullscreenVideoPreference,subscribePlaybackPreferences} from '../../lib/audio/playbackPreferences.js';
 import {getSavedFullscreenVideo,saveFullscreenVideo} from '../../lib/offline/fullscreenVideos.js';
-import {usePlayer} from '../../hooks/usePlayer.js';import {useServerOnline} from '../../hooks/useNetworkState.js';import {Overlay} from '../common/Overlay.js';import {Artwork} from '../common/Artwork.js';import {SeekBar} from './SeekBar.js';import {youtubeVideoId} from '../../lib/ytmusic/youtubeMusic.js';
+import {usePlayer} from '../../hooks/usePlayer.js';import {useServerOnline} from '../../hooks/useNetworkState.js';import {Overlay} from '../common/Overlay.js';import {Artwork} from '../common/Artwork.js';import {SeekBar} from './SeekBar.js';import {youtubeVideoId} from '../../lib/ytmusic/youtubeMusic.js';import {LOCAL_ONLY} from '../../lib/localOnly.js';
 
 function seekVideo(video: HTMLVideoElement, songTime: number, songDuration: number) {
   if (!Number.isFinite(video.duration) || video.duration <= 0 || songDuration <= 0) return;
@@ -66,7 +66,7 @@ function ImmersiveScene({onClose}:{onClose:()=>void}){
    const track=p.currentTrack;
    if(!track)return;
    const id=youtubeVideoId(track);
-   if(!/^[\w-]{11}$/.test(id))return;
+   if(LOCAL_ONLY||!/^[\w-]{11}$/.test(id))return; // visual clips are server-side; artwork/lyrics remain
    const request=new AbortController();
    const {signal}=request;
    let objectUrl:string|undefined;

@@ -1,4 +1,5 @@
 import { crossfadeSeconds } from './playbackPreferences.js';
+import { LOCAL_ONLY } from '../localOnly.js';
 
 export const equalizerBands = [
   { frequency: 60, label: '60 Hz', type: 'lowshelf' },
@@ -74,6 +75,16 @@ export class PlaybackEqualizer {
 
   // Request Web Audio activation while the play/enable gesture is still active.
   prime() {
+    if (LOCAL_ONLY) {
+      // WebAudio over direct googlevideo streams is CORS-tainted (silence).
+      // EQ/crossfade move to the native plugin; forward settings if present.
+      void import('../nativePlayer.js').then(({ SonoraAudio, isNativePlayerAvailable }) => {
+        if (isNativePlayerAvailable()) {
+          void SonoraAudio.setEq({ enabled: settings.enabled, gains: [...settings.gains], preamp: settings.preamp }).catch(() => {});
+        }
+      }).catch(() => {});
+      return;
+    }
     if (!settings.enabled && !crossfadeSeconds() && !this.routes.size) return;
     try {
       if (!this.context) {
@@ -93,6 +104,7 @@ export class PlaybackEqualizer {
   }
 
   useElement(element: HTMLAudioElement | null, outgoing?: HTMLAudioElement) {
+    if (LOCAL_ONLY) return; // never route local-only audio through WebAudio
     const previous = this.candidate;
     if (previous && previous !== element && previous !== outgoing) this.release(previous);
     this.candidate = element;

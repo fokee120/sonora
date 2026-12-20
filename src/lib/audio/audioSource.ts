@@ -3,6 +3,7 @@ import {playbackTrace} from './playbackTimings.js';
 import type { Track } from '../../types/index.js';
 import { isYoutubeTrack, youtubeVideoId } from '../ytmusic/youtubeMusic.js';
 import { createUuid } from '../uuid.js';
+import { LOCAL_ONLY } from '../localOnly.js';
 
 /**
  * Per-client audio session ID. Each browser gets a unique
@@ -53,7 +54,147 @@ export function youtubeDownloadUrl(track: Track): string {
   return `/api/ytmusic/download/${encodeURIComponent(videoId)}?session=${encodeURIComponent(getBridgeSessionId())}`;
 }
 
+/** Download id swap (see youtubeDownloadUrl) shared by local downloads. */
+export function downloadVideoId(track: Track): string {
+  const sourceId = youtubeVideoId(track);
+  const videoId = sourceId === 'omsBhh8vA7c' ? '2oMBNwv4OW4' : sourceId;
+  if (!/^[\w-]{11}$/.test(videoId)) throw new Error('Invalid YouTube track. Search for it again.');
+  return videoId;
+}
+
+/**
+ * Playable stream URL for a YouTube track. Local-only resolves the
+ * googlevideo m4a URL on-device (VISIONOS resolver); web keeps the
+ * server stream route.
+ */
+export async function resolveTrackStreamUrl(track: Track, signal?: AbortSignal): Promise<string> {
+  if (!LOCAL_ONLY) return youtubeNativeStreamUrl(track);
+  const { resolveStreamUrl } = await import('../innertube/resolver.js');
+  return resolveStreamUrl(youtubeVideoId(track), { signal });
+}
+
+type DownloadProgress = { phase: 'preparing' | 'recording' | 'fetching' | 'finalizing' | 'waiting_transfer'; progress: number; recordedSeconds: number; sourceDuration: number; sourceBytesDownloaded?: number; sourceTotalBytes?: number };
+
+/**
+ * Ranged download of a resolved m4a (2 MiB chunks, sequential — googlevideo
+ * paces ranges). On 403/410 the URL is re-resolved once and the download
+ * resumes at the current offset (same itag 140 representation).
+ */
+async function fetchResolvedAudio(videoId: string, signal?: AbortSignal, onProgress?: (state: DownloadProgress) => Promise<void>): Promise<Response> {
+  const { resolveStream, handleStreamForbidden } = await import('../innertube/resolver.js');
+  const { httpRequest } = await import('../innertube/transport.js');
+  let resolved = await resolveStream(videoId, { signal });
+  let url = resolved.url;
+  let total = resolved.contentLength || 0;
+  let received = 0;
+  let reResolved = false;
+  const chunks: Uint8Array[] = [];
+  const CHUNK = 2 * 1024 * 1024;
+  while (!total || received < total) {
+    signal?.throwIfAborted();
+    const end = total ? Math.min(received + CHUNK, total) - 1 : received + CHUNK - 1;
+    const result = await httpRequest<ArrayBuffer>({
+      url,
+      responseType: 'arraybuffer',
+      timeoutMs: 120_000,
+      signal,
+      headers: { Range: `bytes=${received}-${end}` },
+    });
+    if (result.status === 403 || result.status === 410) {
+      if (reResolved) throw new Error('YouTube refused the audio download. Try again.');
+      reResolved = true;
+      resolved = await handleStreamForbidden(videoId, signal);
+      url = resolved.url;
+      if (resolved.contentLength) total = resolved.contentLength;
+      continue;
+    }
+    if (result.status !== 206 && result.status !== 200) {
+      throw new Error('Audio download failed (HTTP ' + result.status + '). Please retry.');
+    }
+    const bytes = new Uint8Array(result.data);
+    if (!bytes.length) break;
+    if (result.status === 200 && received > 0) {
+      // Range ignored mid-download: restart from this full body.
+      chunks.length = 0;
+      received = 0;
+    }
+    chunks.push(bytes);
+    received += bytes.length;
+    const range = result.headers['Content-Range'] || result.headers['content-range'];
+    const rangeTotal = range ? Number(range.split('/')[1]) : NaN;
+    if (Number.isFinite(rangeTotal) && rangeTotal > 0) total = rangeTotal;
+    if (result.status === 200) total = received;
+    if (onProgress) {
+      await onProgress({
+        phase: 'fetching',
+        progress: total ? Math.min(95, Math.round((received / total) * 95)) : 0,
+        recordedSeconds: 0,
+        sourceDuration: resolved.durationSeconds || 0,
+        sourceBytesDownloaded: received,
+        sourceTotalBytes: total,
+      });
+    }
+    if (bytes.length < CHUNK && !total) break;
+  }
+  if (!received) throw new Error('The audio provider returned an empty file.');
+  const blob = new Blob(chunks as BlobPart[], { type: resolved.mimeType || 'audio/mp4' });
+  return new Response(blob, {
+    headers: { 'Content-Type': blob.type, 'Content-Length': String(blob.size) },
+  });
+}
+
+/**
+ * Native URLSession download (Stage 3 plugin) straight to a sandbox path.
+ * Returns false when the plugin is unavailable so callers fall back to
+ * the ranged TS download above.
+ */
+export async function tryNativeDownload(
+  track: Track, path: string, id: string,
+  onProgress?: (state: DownloadProgress) => Promise<void>,
+): Promise<boolean> {
+  if (!LOCAL_ONLY) return false;
+  const { SonoraAudio, isNativePlayerAvailable } = await import('../nativePlayer.js');
+  if (!isNativePlayerAvailable()) return false;
+  const url = track.source === 'podcast' && track.mediaUrl
+    ? track.mediaUrl
+    : await resolveTrackStreamUrl({ ...track, sourceId: downloadVideoId(track) });
+  const listener = onProgress
+    ? await SonoraAudio.addListener('downloadProgress', (event) => {
+        if (event.id !== id) return;
+        void onProgress({
+          phase: 'fetching',
+          progress: Math.min(95, Math.max(0, event.progress)),
+          recordedSeconds: 0, sourceDuration: track.duration || 0,
+          sourceBytesDownloaded: event.bytesDownloaded, sourceTotalBytes: event.totalBytes,
+        });
+      }).catch(() => null)
+    : null;
+  try {
+    await SonoraAudio.download({ url, path, id });
+    return true;
+  } finally {
+    await listener?.remove().catch(() => {});
+  }
+}
+
 export async function fetchTrackAudio(track: Track, signal?: AbortSignal, onProgress?: (state: { phase: 'preparing' | 'recording' | 'fetching' | 'finalizing' | 'waiting_transfer'; progress: number; recordedSeconds: number; sourceDuration: number; sourceBytesDownloaded?: number; sourceTotalBytes?: number }) => Promise<void>): Promise<Response> {
+  if (LOCAL_ONLY) {
+    if (track.source === 'podcast') {
+      if (!track.mediaUrl || !/^https:\/\//i.test(track.mediaUrl)) {
+        throw new Error('Open this podcast again to download the episode.');
+      }
+      const { httpRequest } = await import('../innertube/transport.js');
+      const result = await httpRequest<Blob>({ url: track.mediaUrl, responseType: 'blob', timeoutMs: 900_000, signal });
+      if (result.status < 200 || result.status >= 300 || !result.data?.size) {
+        throw new Error('This podcast episode could not be downloaded.');
+      }
+      return new Response(result.data, {
+        headers: { 'Content-Type': result.data.type || 'audio/mpeg', 'Content-Length': String(result.data.size) },
+      });
+    }
+    if (isYoutubeTrack(track)) return fetchResolvedAudio(downloadVideoId(track), signal, onProgress);
+    throw new Error('Search for this song again to stream or download it. Saved local audio remains playable.');
+  }
   if (track.source === 'podcast') {
     const episode = /^podcast:(\d{1,16})$/.exec(track.id)?.[1];
     const show = track.podcastShowId;
