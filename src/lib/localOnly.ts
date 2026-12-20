@@ -9,4 +9,6 @@
  * opens the on-device library, catalog/playback go straight to InnerTube
  * from the device, and account/social/server UI is hidden.
  */
-export const LOCAL_ONLY = import.meta.env.VITE_SONORA_LOCAL_ONLY === 'true';
+// Optional chain: server code imports client modules that read this flag,
+// and the esbuild CJS server bundle has no import.meta.env (=> false).
+export const LOCAL_ONLY = import.meta.env?.VITE_SONORA_LOCAL_ONLY === 'true';

@@ -12,6 +12,7 @@ import './components/spotify/spotify.css';
 import { initializeCloudAccount } from './lib/cloudAccount.js';
 import { prepareOfflineApp } from './lib/offline/appShell.js';
 import { LOCAL_ONLY } from './lib/localOnly.js';
+import { initializeNativeShell } from './lib/nativeShell.js';
 
 import { initializeAppearance, isThemeStudioPreview } from './lib/appearance.js';
 import { startAeroIntro } from './lib/appearance/aeroIntro.js';
@@ -35,6 +36,7 @@ async function start() {
     createRoot(app).render(<ThemeStudio />);
     return;
   }
+  initializeNativeShell();
   initializeCloudAccount();
   void initializeAppearance();
   if (!isThemeStudioPreview) startAeroIntro(app);
