@@ -64,7 +64,7 @@ async function capture(page: Page, name: string) {
 
 async function selectAero(page: Page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByText('Look & feel', { exact: true }).click();
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   await page.getByRole('button', { name: 'Frutiger Aero theme', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-style', 'aero');
 }
@@ -114,6 +114,10 @@ test('Aero persists and themes browsing, catalog pages, and overlays', async ({ 
   await capture(page, 'library');
   await page.locator('#library-view').getByText('Blue skies', { exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Blue skies' })).toBeVisible();
+  const playlistGlass = page.locator('#playlist-detail-view .playlist-detail-hero');
+  await expect(playlistGlass).toHaveCSS('backdrop-filter', /blur\(5px\)/);
+  await expect(playlistGlass).toHaveCSS('background-image', /radial-gradient/);
+  expect(await playlistGlass.evaluate(el => getComputedStyle(el, '::after').maskComposite)).toContain('exclude');
   await capture(page, 'playlist');
   await page.locator('#playlist-detail-view .song-list').first().scrollIntoViewIfNeeded();
   await page.locator('#playlist-detail-view').getByRole('group', { name: title + ' by ' + artist, exact: true }).getByTitle('More options').click();
@@ -129,7 +133,7 @@ test('Aero persists and themes browsing, catalog pages, and overlays', async ({ 
 
   await nav.getByRole('button', { name: 'Home', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByText('Look & feel', { exact: true }).click();
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   await page.getByRole('button', { name: 'Default theme', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-style', 'classic');
   await expect(page.locator('.aero-atmosphere')).toHaveCount(0);
@@ -137,6 +141,7 @@ test('Aero persists and themes browsing, catalog pages, and overlays', async ({ 
 
 test('Aero players handle safe areas, seeks, song changes and fullscreen lyrics', async ({ page }) => {
   await selectAero(page);
+  await page.getByRole('button', { name: 'Back to Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Back to Home', exact: true }).click();
   const mini = page.locator('#bottom-player-bar');
   await mini.screenshot({ path: preview('mini') });
@@ -145,7 +150,8 @@ test('Aero players handle safe areas, seeks, song changes and fullscreen lyrics'
   const expanded = player.locator('.player-artwork');
   await fits(expanded);
   expect((await expanded.boundingBox())!.width).toBeGreaterThan(235);
-  await player.getByTitle('Open lyrics').waitFor();
+  await player.getByRole('button',{name:'Lyrics',exact:true}).waitFor();
+  await expect(player.locator('.now-playing-header button[aria-label="Open fullscreen listening"] + button[aria-label="Share song"]')).toBeVisible();
   await capture(page, 'expanded');
   await page.setViewportSize({ width: 375, height: 667 });
   await fits(expanded);
@@ -165,6 +171,7 @@ test('Aero players handle safe areas, seeks, song changes and fullscreen lyrics'
 
   await player.getByRole('button', { name: 'Open fullscreen listening' }).click();
   const full = page.getByRole('dialog', { name: 'Fullscreen listening' });
+  await expect(full.getByRole('button', { name: 'Fullscreen video', exact: true })).toHaveCount(0);
   await expect(full.locator('.aero-atmosphere-fullscreen')).toHaveCSS('background-image', /underwater\.webp/);
   await fits(full.locator('.immersive-cover'));
   await capture(page, 'fullscreen-phone');
@@ -181,6 +188,8 @@ test('Aero players handle safe areas, seeks, song changes and fullscreen lyrics'
     const layout = full.locator('.aero-immersive-layout');
     await fits(cover);
     await fits(lyrics);
+    await expect(lyrics).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(lyrics).toHaveCSS('border-top-width', '0px');
     await fits(full.getByRole('slider', { name: 'Seek' }).first());
     const lyricBox = (await lyrics.boundingBox())!;
     const coverBox = (await cover.boundingBox())!;
@@ -205,6 +214,9 @@ test('Aero players handle safe areas, seeks, song changes and fullscreen lyrics'
     if (viewport.width === 956) await capture(page, 'fullscreen-landscape');
   }
   await page.addStyleTag({ content: ':root { --safe-left: 0px; --safe-right: 0px; }' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(lyrics).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await capture(page, 'fullscreen-lyrics-desktop');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(full.locator('.aero-bubble').first()).toHaveCSS('animation-name', 'none');
   await full.getByRole('button', { name: 'Exit fullscreen listening' }).click();
@@ -214,5 +226,41 @@ test('Aero players handle safe areas, seeks, song changes and fullscreen lyrics'
   await mini.getByTitle('Queue', { exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Play Queue' })).toBeVisible();
   await capture(page, 'queue-desktop');
+});
+
+test('fullscreen video controls follow the current song and remain usable when video is hidden', async ({ page }) => {
+  const clipSrc = (id: string) => '/api/visual/' + id + '/media';
+  const lookups = new Map<string, string | null>();
+  await page.route(/\/api\/visual\/\d{11}(?:\?|$)/, route => {
+    const url = new URL(route.request().url());
+    const id = url.pathname.split('/').pop()!;
+    const availability = url.searchParams.get('availability');
+    lookups.set(id, availability);
+    if (id === songs[1].sourceId) return route.fulfill({ json: { available: false } });
+    return route.fulfill({ json: availability ? { available: true } : { available: true, mediaSrc: clipSrc(id) } });
+  });
+  await page.route(/\/api\/visual\/\d{11}\/media$/, route =>
+    route.fulfill({ path: 'tests/fixtures/offline-complete.webm', contentType: 'video/webm' }));
+
+  await page.locator('#bottom-player-bar').getByRole('button', { name: 'Open player for ' + title }).click();
+  await page.getByRole('button', { name: 'Open fullscreen listening' }).click();
+  const full = page.getByRole('dialog', { name: 'Fullscreen listening' });
+  const toggle = full.getByRole('button', { name: 'Fullscreen video', exact: true });
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(full.locator('video[src]')).toHaveCount(0);
+  await full.getByRole('button', { name: 'Next song', exact: true }).click();
+  await expect(full.getByRole('heading', { name: songs[1].title })).toBeVisible();
+  await expect.poll(() => lookups.get(songs[1].sourceId)).toBe('1');
+  await expect(toggle).toHaveCount(0);
+
+  await full.getByRole('button', { name: 'Next song', exact: true }).click();
+  await expect(full.getByRole('heading', { name: songs[2].title })).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(full.locator('video[src]')).toHaveCount(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(full.locator('video')).toHaveAttribute('src', clipSrc(songs[2].sourceId));
 });
 

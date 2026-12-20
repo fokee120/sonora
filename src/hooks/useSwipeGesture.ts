@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-type Options = { touchTarget?: React.RefObject<HTMLElement | null>; onDrag?: (offset: number) => void; onDragY?: (offset: number) => void; onLeft?: () => void; onRight?: () => void; onDown?: () => void; onUp?: () => void; disabled?: boolean; exclude?: string; edgeOnly?: boolean; threshold?: number; maxDrag?: number; lockHorizontal?: boolean; onHorizontalStart?: () => void; onHorizontalRelease?: (direction: -1 | 1, velocity: number) => void; };
+type Options = { touchTarget?: React.RefObject<HTMLElement | null>; onDrag?: (offset: number) => void; onDragY?: (offset: number) => void; onLeft?: () => void; onRight?: () => void; onDown?: () => void; onUp?: () => void; disabled?: boolean; exclude?: string; edgeOnly?: boolean; threshold?: number; maxDrag?: number; lockHorizontal?: boolean; onHorizontalStart?: (target: HTMLElement) => void; onHorizontalRelease?: (direction: -1 | 1, velocity: number) => void; };
 export function useSwipeGesture(options: Options) {
   const start = useRef<{ x: number; y: number; id: number; sampleX: number; sampleAt: number; velocity: number } | null>(null);
   const suppressClick = useRef(0);
@@ -17,7 +17,7 @@ export function useSwipeGesture(options: Options) {
       const dx = event.clientX - initial.x, dy = event.clientY - initial.y;
       if (!axis.current && Math.max(Math.abs(dx), Math.abs(dy)) > (options.onHorizontalRelease ? 6 : 10)) {
         axis.current = Math.abs(dx) > Math.abs(dy) ? 'horizontal' : 'vertical';
-        if (axis.current === 'horizontal') options.onHorizontalStart?.();
+        if (axis.current === 'horizontal') options.onHorizontalStart?.(event.currentTarget);
       }
       const now = performance.now();
       const dt = now - initial.sampleAt;
@@ -26,7 +26,7 @@ export function useSwipeGesture(options: Options) {
         initial.sampleX = event.clientX;
         initial.sampleAt = now;
       }
-      const scrolling=(event.target as HTMLElement).closest<HTMLElement>('.now-playing-content.has-lyrics');
+      const scrolling=(event.target as HTMLElement).closest<HTMLElement>('.now-playing-content.player-with-preview');
       if(axis.current==='vertical'&&scrolling&&(scrolling.scrollTop>1||dy<0)){start.current=null;axis.current=null;return;}
       if (axis.current === 'horizontal') {
         options.onDrag?.(Math.max(-(options.maxDrag ?? 90), Math.min(options.maxDrag ?? 90, dx)));
@@ -63,6 +63,8 @@ export function useSwipeGesture(options: Options) {
     onClickCapture: (event: React.MouseEvent) => { if (Date.now() < suppressClick.current) { event.preventDefault(); event.stopPropagation(); } },
   };
   const currentHandlers=useRef(handlers);currentHandlers.current=handlers;
+  const hasDownGesture = useRef(Boolean(options.onDown));
+  hasDownGesture.current = Boolean(options.onDown);
   useEffect(()=>{
     const element=options.touchTarget?.current;if(!element)return;
     // Safari lacks directional touch-action. Leave upward scrolling native,
@@ -72,8 +74,8 @@ export function useSwipeGesture(options: Options) {
     const move=(event:TouchEvent)=>{
       const initial=start.current;if(!initial||event.touches.length!==1)return;
       const touch=event.touches[0],dx=touch.clientX-initial.x,dy=touch.clientY-initial.y;
-      const scroller=(event.target as HTMLElement).closest<HTMLElement>('.now-playing-content.has-lyrics');
-      const dismissing=dy>0&&Math.abs(dy)>=Math.abs(dx)&&(!scroller||scroller.scrollTop<=1);
+      const scroller=(event.target as HTMLElement).closest<HTMLElement>('.now-playing-content.player-with-preview');
+      const dismissing=hasDownGesture.current&&dy>0&&Math.abs(dy)>=Math.abs(dx)&&(!scroller||scroller.scrollTop<=1);
       if((dismissing||axis.current==='horizontal')&&event.cancelable)event.preventDefault();
       currentHandlers.current.onPointerMoveCapture(pointer(event,touch));
       if(axis.current==='horizontal'&&event.cancelable)event.preventDefault();

@@ -1,0 +1,553 @@
+
+:root[data-style='spotify'] {
+  --sp-bg: var(--bg); --sp-green: var(--accent); --sp-dim: #b3b3b3;
+  --sp-tile: #282828; --sp-gutter: 14px; --sp-top: max(17px,calc(var(--safe-top) + min(var(--safe-top), 8px))); --sp-bottom: max(15px,var(--safe-bottom));
+  --radius-md: 7px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+}
+:root[data-style='spotify'].standalone-app { --sp-top: max(17px,var(--status-bar-clearance)); }
+:root:not([data-style='spotify']) :is(.standard-search-head,.spotify-search-rail) { display: contents; }
+.theme-design-spotify .theme-design-scene { color:#fff; background:#121212; border:1px solid #333; }
+.theme-design-spotify .theme-sample-track { background:#32364e; }
+.theme-design-spotify :is(.theme-sample-track em,.theme-sample-bars i) { color:#1ed760; }
+.theme-design-spotify .theme-sample-bars i { background:#1ed760; }
+
+:root[data-style='spotify'] :is(.app-shell,.page-pane,.page-backdrop) { background:var(--sp-bg); color:#fff; }
+:root[data-style='spotify'] .page-pane { scrollbar-gutter:auto; }
+:root[data-style='spotify'] .page-pane[data-route-view='library'] { scrollbar-gutter:stable; }
+:root[data-style='spotify'] .page-canvas { padding:0 var(--sp-gutter) 28px; }
+:root[data-style='spotify'] .route-content { max-width:1240px; }
+:root[data-style='spotify'] .page-stack { gap:16px; padding-top:var(--sp-top); }
+:root[data-style='spotify'] .section-stack { gap:12px; }
+:root[data-style='spotify'] .page-heading h1 { margin:0; font-size:26px; font-weight:750; letter-spacing:-.045em; }
+:root[data-style='spotify'] :is(.section-heading h2,.spotify-section-heading h2) { font-size:18px; font-weight:740; letter-spacing:-.035em; line-height:1.2; }
+:root[data-style='spotify'] :is(.page-heading,.section-heading,.profile-design) .eyebrow { display:none; }
+:root[data-style='spotify'] :is(.action-button,.primary-button) { border-radius:999px; border:0; box-shadow:none; font-weight:680; }
+:root[data-style='spotify'] .action-button { background:var(--sp-tile); color:#fff; }
+:root[data-style='spotify'] .primary-button { background:var(--sp-green); color:#000; }
+:root[data-style='spotify'] .player-icon { color:#e8e8e8; }
+:root[data-style='spotify'] .player-icon[aria-pressed='true'] { color:var(--sp-green); background:none; }
+:root[data-style='spotify'] .outlined-icon { background:#ffffff17; border:0; }
+:root[data-style='spotify'] :is(.search-field,.settings-input) { background:var(--sp-tile); border-color:transparent; color:#fff; }
+:root[data-style='spotify'] .search-field input { font-size:16px; min-width:0; }
+:root[data-style='spotify'] .skeleton-rows i { background:linear-gradient(90deg,#242424 8%,#343434 42%,#242424 80%); background-size:220% 100%; }
+:root[data-style='spotify'] .empty-state { background:transparent; border:0; box-shadow:none; color:var(--sp-dim); }
+:root[data-style='spotify'] .empty-state h2 { color:#fff; }
+
+.spotify-avatar { display:inline-grid; width:32px; height:32px; flex:none; place-items:center; border-radius:50%; overflow:hidden; background:#755075; color:#fff; font-weight:700; }
+.spotify-avatar img { width:100%; height:100%; object-fit:cover; }
+.spotify-profile-button { display:grid; place-items:center; min-height:44px; min-width:34px; flex:none; }
+.spotify-pill { display:inline-flex; gap:6px; align-items:center; justify-content:center; flex:none; white-space:nowrap; min-height:31px; padding:0 14px; border-radius:999px; color:#fff; background:var(--sp-tile); font-size:12px; font-weight:550; }
+.spotify-pill:is([aria-pressed='true'],[aria-selected='true']) { background:var(--sp-green); color:#06140a; }
+.spotify-pill:active,.spotify-profile-button:active { transform:scale(.96); }
+.spotify-pill:disabled { opacity:.45; }
+.spotify-sticky { position:sticky; top:0; z-index:5; margin-inline:calc(var(--sp-gutter) * -1); padding:var(--sp-top) var(--sp-gutter) 6px; background:color-mix(in srgb,var(--sp-bg) 88%,transparent); -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px); }
+.spotify-home-header { display:flex; align-items:center; gap:8px; }
+/* Listen Together + Recap sit as one grouped pair at the trailing edge.
+   Both buttons used to carry margin-inline-start:auto (one rule each in
+   listen-together.css / listening-recap.css), which split the free space
+   between them and left two bare icons floating apart on iPhone widths.
+   Only the first of the pair pushes; the second follows at the header gap.
+   They get the same tile-circle treatment as the pills beside them. */
+:root[data-style='spotify'] .spotify-home-header :is(.together-launch,.listening-hub-link) {
+  width:38px; height:38px; min-width:38px; min-height:38px; flex:none;
+  border-radius:50%; background:var(--sp-tile); color:#e8e8e8;
+}
+:root[data-style='spotify'] .spotify-home-header .together-launch { margin-inline-start:auto; }
+:root[data-style='spotify'] .spotify-home-header .listening-hub-link { margin-inline-start:0; }
+:root[data-style='spotify'] .spotify-home-header:not(:has(.together-launch)) .listening-hub-link { margin-inline-start:auto; }
+:root[data-style='spotify'] .spotify-home-header .together-launch[data-active] { color:var(--sp-green); }
+:root[data-style='spotify'] .spotify-home-header .together-dot { top:4px; right:4px; box-shadow:0 0 0 2px var(--sp-bg); }
+@media (min-width:768px) {
+  /* Listen Together is mobile-only here; Recap takes the trailing edge. */
+  :root[data-style='spotify'] .spotify-home-header .listening-hub-link { margin-inline-start:auto; }
+}
+.spotify-home :is(.spotify-shortcuts,.spotify-shelf,#spotify-recents) { margin-bottom:25px; }
+#spotify-recents { scroll-margin-top:calc(var(--sp-top) + 56px); }
+#spotify-recents:empty { display:none; }
+.spotify-shortcuts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+.spotify-shortcuts button { display:flex; align-items:center; gap:8px; height:45px; overflow:hidden; text-align:left; background:var(--sp-tile); border-radius:4px; }
+.spotify-shortcuts :is(.playlist-cover,.spotify-liked-icon,.spotify-download-icon) { width:45px; height:45px; flex:none; border-radius:0; overflow:hidden; }
+.spotify-shortcuts strong { font-size:11px; line-height:1.3; overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; padding-right:5px; }
+.spotify-liked-icon,.spotify-download-icon { display:grid; place-items:center; }
+.spotify-liked-icon { background:linear-gradient(135deg,#5a22be,#b8dcca); }
+.spotify-download-icon { background:#293b34; color:var(--sp-green); }
+.spotify-section-heading { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:15px; }
+.spotify-section-heading button { color:var(--sp-dim); font-size:12px; font-weight:650; min-height:26px; }
+.spotify-shelf-cards { display:grid; grid-auto-flow:column; grid-auto-columns:clamp(120px,39vw,177px); gap:17px; justify-content:start; overflow:auto hidden; overscroll-behavior-inline:contain; scroll-snap-type:x proximity; scroll-padding-inline:var(--sp-gutter); margin-inline:calc(var(--sp-gutter) * -1); padding-inline:var(--sp-gutter); scrollbar-width:none; touch-action:pan-x pan-y; }
+.spotify-shelf[data-compact] .spotify-shelf-cards { grid-auto-columns:clamp(90px,25vw,116px); }
+.spotify-shelf-card { text-align:left; min-width:0; align-self:start; scroll-snap-align:start; color:#fff; }
+.spotify-shelf-card:active .spotify-shelf-art { opacity:.83; }
+.spotify-shelf-card:disabled { opacity:.55; }
+.spotify-shelf-art { display:block; overflow:hidden; aspect-ratio:1; width:100%; border-radius:4px; background:#242424; margin-bottom:7px; }
+.spotify-shelf-art :is(img,.playlist-cover) { width:100%; height:100%; object-fit:cover; border-radius:inherit; }
+.spotify-shelf-card :is(strong,small) { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:12px; line-height:1.48; }
+.spotify-shelf-card strong { font-weight:650; }
+.spotify-shelf-card small { color:var(--sp-dim); }
+.spotify-station-art { display:grid; grid-template-rows:auto 1fr auto; height:100%; padding:7% 8%; overflow:hidden; background:#ffda75; color:#171717; }
+.spotify-station-art[data-tone='1'] { background:#ff9c74; }
+.spotify-station-art[data-tone='2'] { background:#e8a5d4; }
+.spotify-station-art small { justify-self:end; font-size:10px; font-weight:850; letter-spacing:.12em; color:inherit; }
+.spotify-station-covers { display:flex; align-items:center; justify-content:center; margin-inline:-13%; }
+.spotify-station-art .spotify-station-covers img { width:36%; height:auto; aspect-ratio:1; border-radius:50%; }
+.spotify-station-covers img:nth-child(2) { width:46%; margin-inline:-8%; z-index:1; border:2px solid #1717170e; }
+.spotify-station-art b { overflow:hidden; font-size:clamp(15px,4.5vw,22px); line-height:1.05; letter-spacing:-.04em; white-space:nowrap; text-overflow:ellipsis; }
+.spotify-empty { padding:25px 0; display:flex; gap:12px; align-items:center; color:var(--sp-dim); }
+
+.spotify-mobile-nav { display:none; }
+.spotify-offline-status:empty { display:none; }
+.spotify-offline-status { color:#eee; font-size:13px; }
+:root[data-style='spotify'] :is(.desktop-sidebar,.desktop-header) { background:#181818; border-color:#252525; }
+:root[data-style='spotify'] .sidebar-link[aria-current='page'] { background:var(--sp-tile); color:#fff; }
+:root[data-style='spotify'] .app-dock { background:var(--sp-bg); border:0; }
+:root[data-style='spotify'] .bottom-player-bar { margin:0 6px; border:0; border-radius:7px; box-shadow:none; background:rgb(var(--spotify-artwork-tone,49 53 78)); color:#fff; transition:background-color .26s ease; }
+:root[data-style='spotify'] .mini-player-content { padding:6px 8px 6px 7px; height:var(--sp-mini-height,56px); gap:4px; }
+:root[data-style='spotify'] .mini-track .mini-track-slide { gap:8px; }
+:root[data-style='spotify'] .mini-artwork { width:39px; height:39px; border-radius:5px; }
+:root[data-style='spotify'] .mini-track-copy { gap:1px; }
+:root[data-style='spotify'] .mini-track-copy strong { color:#fff; font-size:12px; font-weight:550; }
+:root[data-style='spotify'] .mini-track-copy > span { color:#edededba; font-size:11px; }
+:root[data-style='spotify'] .mini-transport { gap:1px; }
+:root[data-style='spotify'] .mini-play { color:#fff; background:transparent; width:42px; height:40px; border:0; box-shadow:none; }
+:root[data-style='spotify'] .spotify-mini-save { width:37px; }
+:root[data-style='spotify'] .spotify-save-check { width:28px; height:28px; border-radius:50%; display:grid; place-items:center; background:var(--sp-green); color:#102019; }
+:root:not([data-style='spotify']) .song-row-playlist-action > .spotify-save-check { display:contents; }
+:root[data-style='spotify'] :is(.spotify-mini-save,.song-row-playlist-action) .spotify-save-check { width:22px; height:22px; }
+:root[data-style='spotify'] .song-row-playlist-action .spotify-save-check svg { width:16px; height:16px; stroke-width:2; }
+:root[data-style='spotify'] .lucide-pause rect { transform-box:fill-box; transform-origin:center; transform:scaleX(.86); }
+:root[data-style='spotify'] .seek-compact { position:absolute; bottom:0; inset-inline:6px; height:2px; margin:0; padding:0; overflow:hidden; }
+:root[data-style='spotify'] .seek-compact input { height:2px; min-height:0; pointer-events:none; }
+:root[data-style='spotify'] .seek-compact input::-webkit-slider-thumb { opacity:0; }
+:root[data-style='spotify'] .seek-compact input::-moz-range-thumb { opacity:0; }
+
+:root[data-style='spotify'] #library-view { padding-top:0; gap:8px; }
+.spotify-library-header > div:not(.search-field) { display:flex; align-items:center; gap:8px; min-width:0; }
+.spotify-library-header > div:first-child { min-height:47px; margin-bottom:7px; }
+.spotify-library-header > div:nth-child(2) { overflow:auto hidden; scrollbar-width:none; padding-block:2px 5px; }
+.spotify-library-header h1 { flex:1; margin:0; font-size:21px; font-weight:750; letter-spacing:-.04em; }
+.spotify-library-header .player-icon { width:34px; height:40px; flex:none; }
+.spotify-library-header .compact-search { margin-top:7px; }
+:root[data-style='spotify'] .spotify-library-header .segmented-tabs { display:flex; width:auto; flex:none; gap:7px; padding:0; border:0; background:none; box-shadow:none; }
+:root[data-style='spotify'] .spotify-library-header .library-tab-indicator { display:none; }
+:root[data-style='spotify'] .spotify-library-header .library-tabs > button { width:auto; min-height:30px; padding:0 12px; border-radius:999px; background:var(--sp-tile) !important; color:#fff; font-size:11px; font-weight:500; border:0; box-shadow:none; flex:none; white-space:nowrap; }
+:root[data-style='spotify'] .spotify-library-header .library-tabs > button[aria-selected='true'] { background:var(--sp-green) !important; color:#06140a; }
+:root[data-style='spotify'] .library-panel { position:relative; }
+:root[data-style='spotify'] .library-toolbar { display:flex; justify-content:space-between; gap:8px; min-height:32px; }
+:root[data-style='spotify'] .library-toolbar .sort-control { order:-1; background:transparent; border:0; padding:0; color:#fff; font-size:12px; }
+:root[data-style='spotify'] :is(.library-toolbar .collection-count,.library-toolbar .text-button) { font-size:11px; color:var(--sp-dim); }
+:root[data-style='spotify'] #library-view { --library-selection-top:calc(var(--sp-top) + 95px); --library-selection-border:#fff; }
+:root[data-style='spotify'] #library-view:has(.spotify-library-header .compact-search) { --library-selection-top:calc(var(--sp-top) + 156px); }
+:root[data-style='spotify'] .playlist-library-list { display:flex; flex-direction:column; gap:10px; border:0; background:transparent; box-shadow:none; overflow:visible; }
+:root[data-style='spotify'] .playlist-library-row { border:0; background:transparent; padding:0; border-radius:4px; }
+:root[data-style='spotify'] .playlist-library-open { display:flex; align-items:center; gap:12px; padding:0; }
+:root[data-style='spotify'] .playlist-library-open .playlist-row-art { width:60px; height:60px; border-radius:4px; }
+:root[data-style='spotify'] .playlist-library-open strong { font-size:14px; font-weight:530; }
+:root[data-style='spotify'] .playlist-library-open small { font-size:12px; color:var(--sp-dim); }
+:root[data-style='spotify'] #library-view [data-playlist-id] { transition:background-color 145ms ease-out; }
+:root[data-style='spotify'] .playlist-library-row[data-library-selected='true'] { background:#ffffff17; }
+:root[data-style='spotify'] .library-selection-check[data-selected='true'] { color:#101010; background:#fff; border-color:#fff; }
+:root[data-style='spotify'] .library-remove-selection { color:#ffacb2; }
+:root[data-style='spotify'] :is(#library-view:not([data-spotify-grid]),#search-view) .catalog-grid { display:flex; flex-direction:column; gap:8px; }
+:root[data-style='spotify'] :is(#library-view:not([data-spotify-grid]),#search-view) .catalog-card { display:grid; grid-template:1fr 1fr / 44px minmax(0,1fr); align-items:center; gap:0 11px; min-height:44px; text-align:left; width:100%; border:0; padding:0; background:none; }
+:root[data-style='spotify'] :is(#library-view:not([data-spotify-grid]),#search-view) .catalog-cover { grid-row:1/3; width:44px; height:44px; border-radius:4px; margin:0; }
+:root[data-style='spotify'] #search-view .artist-cover { border-radius:50%; }
+:root[data-style='spotify'] :is(#library-view:not([data-spotify-grid]),#search-view) .catalog-card strong { align-self:end; font-size:14px; font-weight:520; }
+:root[data-style='spotify'] :is(#library-view:not([data-spotify-grid]),#search-view) .catalog-card small { align-self:start; color:var(--sp-dim); font-size:12px; }
+
+
+:root[data-style='spotify'] #search-view { padding-top:0; gap:11px; }
+.spotify-search-head > .page-heading { justify-content:start; min-height:45px; gap:8px; margin-bottom:7px; }
+.spotify-search-rail { display:flex; gap:7px; align-items:center; min-width:0; }
+:root[data-style='spotify'] .spotify-search-rail .search-field { flex:1; min-width:0; min-height:37px; height:37px; border-radius:999px; background:#2d2d2d; box-shadow:inset 0 0 0 1px #ffffff12; padding:0 12px; gap:7px; }
+:root[data-style='spotify'] .spotify-search-rail input { padding:0; min-height:29px; line-height:26px; }
+:root[data-style='spotify'] .spotify-search-rail input::-webkit-search-cancel-button { display:none; }
+.spotify-search-rail .search-field button { min-width:22px; min-height:34px; }
+.spotify-search-cancel { border-radius:999px; padding:0 11px; min-height:37px; background:#2b2b2b; font-size:11px; }
+:root[data-style='spotify'] #search-view[data-spotify-search-active] .spotify-search-rail button[type='submit'] { display:none; }
+.spotify-results-filters { display:grid; gap:7px; margin-top:11px; }
+.spotify-filter-tabs { display:flex; flex-wrap:wrap; gap:8px; }
+.spotify-filter-tabs button { flex:none; padding:0 10px; min-height:32px; color:var(--sp-dim); font-size:12px; line-height:1.1; white-space:nowrap; border:1px solid #ffffff1c; border-radius:999px; background:var(--sp-tile); }
+.spotify-filter-tabs button[aria-pressed='true'] { background:#f5f5f5; border-color:#f5f5f5; color:#171717; }
+.spotify-search-suggestions { display:grid; gap:2px; }
+.spotify-search-suggestions button { display:grid; grid-template-columns:20px 1fr 20px; align-items:center; gap:8px; min-height:33px; text-align:left; font-size:13px; color:#fff; }
+.spotify-search-suggestions button span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.spotify-search-suggestions svg { color:#d6d6d6; }
+:root[data-style='spotify'] .recent-searches { border:0; background:none; gap:6px; }
+:root[data-style='spotify'] .spotify-recent-search { display:flex; align-items:center; gap:5px; min-width:0; min-height:54px; }
+:root[data-style='spotify'] .spotify-recent-search button:first-child { display:flex; flex:1; min-width:0; gap:11px; align-items:center; text-align:left; padding:0; border:0; }
+.spotify-recent-search button > span { min-width:0; }
+.spotify-recent-search :is(strong,small) { display:block; color:#fff; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-weight:500; font-size:13px; }
+.spotify-recent-search small { color:var(--sp-dim); font-size:11px; }
+.spotify-recent-search :is(img,.spotify-recent-placeholder) { width:44px; height:44px; border-radius:4px; object-fit:cover; flex:none; }
+.spotify-recent-placeholder { display:grid; place-items:center; color:var(--sp-dim); background:var(--sp-tile); }
+:root[data-style='spotify'] .spotify-recent-search .player-icon { width:36px; padding:0; margin:0; color:var(--sp-dim); border:0; }
+.spotify-mixed-results { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:8px; }
+.spotify-mixed-results :is(.track-row-slot,.song-row-shell) { min-width:0; }
+
+:root[data-style='spotify'] :is(.song-list,.song-row-shell,.track-row) { border:0; box-shadow:none; background-color:transparent; }
+:root[data-style='spotify'] .song-list { border-radius:0; }
+:root[data-style='spotify'] .song-list::before { content:none; }
+:root[data-style='spotify'] .track-row { min-height:57px; padding:6px 0; gap:11px; border-radius:3px; }
+:root[data-style='spotify'] .track-row > div:first-child { display:none; }
+:root[data-style='spotify'] .track-row > div:has(>img) { width:44px; height:44px; border:0; border-radius:4px; }
+:root[data-style='spotify'] .song-row-copy p { font-size:13px; font-weight:500; }
+:root[data-style='spotify'] .song-row-copy > p { color:var(--sp-dim); font-size:12px; }
+:root[data-style='spotify'] .song-row-actions { gap:1px; }
+:root[data-style='spotify'] .song-row-actions > :first-child,:root[data-style='spotify'] .song-row-actions > span { display:none; }
+:root[data-style='spotify'] .song-row-actions button { opacity:1; color:var(--sp-dim); }
+:root[data-style='spotify'] :is(#playlist-detail-view,#profile-playlist-view,#album-detail-view) .song-row-playlist-action:not([data-saved='true']) { display:none; }
+
+:root[data-style='spotify'] :is(#playlist-detail-view,#profile-playlist-view,#album-detail-view,#podcast-detail-view) { padding-top:0; gap:12px; }
+/* The canvas scrolls over this tint so iOS can expose it during elastic overscroll. */
+:root[data-style='spotify'] .page-stage .page-pane:has(.spotify-collection) {
+  background:rgb(var(--spotify-collection-tone, 45 53 58)) !important;
+}
+:root[data-style='spotify'] .page-pane:has(.spotify-collection) > .page-canvas { background:var(--sp-bg); }
+.spotify-collection { position:relative; isolation:isolate; display:grid; justify-items:stretch; gap:10px; margin-inline:calc(var(--sp-gutter) * -1); padding:0 var(--sp-gutter); }
+.spotify-collection::before { content:''; position:absolute; inset:calc(-1 * (var(--sp-top) + 45px)) 0 0; z-index:-1; pointer-events:none; background:linear-gradient(180deg,rgb(var(--spotify-collection-tone, 45 53 58)),color-mix(in srgb,rgb(var(--spotify-collection-tone, 45 53 58)) 64%,var(--sp-bg)) 33%,var(--sp-bg) 88%); }
+.spotify-collection-nav { display:flex; align-items:center; gap:12px; position:sticky; z-index:6; top:0; margin-inline:calc(var(--sp-gutter) * -1); margin-bottom:-12px; padding:var(--sp-top) var(--sp-gutter) 0; background:transparent; min-height:calc(var(--sp-top) + 45px); }
+.spotify-collection-nav[data-collapsed]::before {
+  content:''; position:absolute; inset:0 0 -24px; z-index:-1; pointer-events:none;
+  background:linear-gradient(to bottom, color-mix(in srgb,rgb(var(--spotify-collection-tone, 45 53 58)) 46%,var(--sp-bg)) 12%, color-mix(in srgb,rgb(var(--spotify-collection-tone, 45 53 58)) 28%,var(--sp-bg)) 40%, transparent 100%);
+  -webkit-backdrop-filter:blur(15px); backdrop-filter:blur(15px);
+  -webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 54%,transparent);
+  mask-image:linear-gradient(to bottom,#000 0%,#000 54%,transparent);
+}
+.spotify-collection-nav strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:16px; }
+.spotify-collection-back { display:grid; place-items:center; flex:none; width:40px; height:40px; border-radius:50%; background:#0003; color:#fff; }
+.spotify-collection-art { width:min(67vw,300px,45vh); aspect-ratio:1; justify-self:center; margin-top:-34px; margin-bottom:8px; display:grid; place-items:center; color:#eee; border-radius:4px; overflow:hidden; background:#262626; box-shadow:0 12px 25px #0002; }
+.spotify-collection-art > :is(img,.playlist-cover,.playlist-cover-button,.playlist-cover-frame) { width:100%; height:100%; max-width:none; object-fit:cover; border-radius:0; }
+:root[data-style='spotify'] .spotify-collection-art .playlist-hero-cover { width:100%; height:100%; max-width:none; aspect-ratio:1; border:0; border-radius:0; box-shadow:none; }
+.spotify-collection-info { position:relative; display:grid; gap:7px; min-width:0; }
+.spotify-collection-marker { position:absolute; top:0; left:0; height:1px; width:1px; }
+.spotify-collection-info h1 { color:#fff; font-size:22px; line-height:1.13; font-weight:770; letter-spacing:-.045em; overflow-wrap:anywhere; }
+.spotify-collection-byline button { display:inline-flex; align-items:center; gap:7px; color:#fff; font-size:12px; font-weight:680; min-height:22px; }
+.spotify-collection-byline .spotify-avatar { width:22px; height:22px; font-size:11px; }
+.spotify-collection-description,.spotify-collection-details { color:var(--sp-dim); font-size:12px; }
+.spotify-collection-details { display:flex; align-items:center; gap:4px; }
+.spotify-collection-actions { display:flex; gap:6px; align-items:center; }
+:root[data-style='spotify'] .spotify-collection-actions .player-icon { color:var(--sp-dim); width:35px; height:39px; }
+:root[data-style='spotify'] .spotify-collection-actions .player-icon[aria-pressed='true'] { color:var(--sp-green); position:relative; }
+:root[data-style='spotify'] .spotify-collection-actions .player-icon[aria-pressed='true']::after { content:''; position:absolute; bottom:3px; left:calc(50% - 2px); width:4px; height:4px; border-radius:50%; background:var(--sp-green); }
+.spotify-action-spacer { flex:1; }
+.spotify-play-circle { display:grid; place-items:center; width:47px; height:47px; flex:none; border-radius:50%; background:var(--sp-green); color:#071309; transition:transform 160ms ease; }
+.spotify-play-circle:active { transform:scale(.94); }
+.spotify-play-circle:disabled { opacity:.38; }
+.spotify-collection-tools { display:flex; align-items:center; gap:6px; overflow:auto hidden; scrollbar-width:none; }
+.spotify-collection-tools .spotify-pill { padding:0 10px; }
+.spotify-sort-pill { position:relative; min-width:55px; }
+.spotify-sort-pill select { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; }
+.spotify-sort-pill:focus-within { outline:1px solid #fff; }
+:root[data-style='spotify'] .playlist-filter { min-height:36px; }
+
+:root[data-style='spotify'] .overlay-backdrop { background:#0009; -webkit-backdrop-filter:none; backdrop-filter:none; }
+:root[data-style='spotify'] .overlay-surface { background:#222; border:0; }
+:root[data-style='spotify'] :is(.overlay-picker,.overlay-dialog) .dialog-sheet { border-radius:11px 11px 0 0; }
+:root[data-style='spotify'] .overlay-side { padding:0; justify-content:flex-start; align-items:stretch; background:#000b; }
+:root[data-style='spotify'] .spotify-drawer-sheet { max-width:min(91vw,382px); height:100%; overflow-y:auto; padding:calc(var(--sp-top) + 14px) 8px var(--sp-bottom); background:#202020; box-shadow:none; touch-action:pan-y; }
+.spotify-drawer { display:grid; gap:12px; }
+.spotify-drawer-profile { display:flex; align-items:center; gap:11px; text-align:left; padding:8px; min-height:62px; background:#292929; border-radius:7px; }
+.spotify-drawer-profile .spotify-avatar { width:44px; height:44px; }
+.spotify-drawer-profile :is(strong,small) { display:block; color:#fff; font-size:15px; }
+.spotify-drawer-profile small { color:var(--sp-dim); font-size:12px; margin-top:2px; }
+.spotify-drawer nav { display:grid; gap:2px; }
+.spotify-drawer nav button,.spotify-menu button { display:flex; align-items:center; gap:12px; min-height:46px; text-align:left; font-size:14px; color:#fff; }
+.spotify-drawer nav button { padding:0 10px; }
+.spotify-drawer nav button svg { width:23px; height:23px; }
+.spotify-menu { display:grid; padding:15px 19px 18px; gap:5px; }
+.spotify-menu > strong { min-height:30px; font-size:17px; }
+.spotify-menu button > svg { color:var(--sp-dim); }
+
+:root[data-style='spotify'] .profile-page { gap:11px; }
+:root[data-style='spotify'] .profile-page > header { z-index:2; }
+:root[data-style='spotify'] .profile-page > header .player-icon { border-radius:50%; background:#ffffff19; }
+:root[data-style='spotify'] .profile-design { gap:22px; }
+:root[data-style='spotify'] .profile-hero { display:grid; grid-template-columns:auto minmax(0,1fr); gap:14px; padding:12px var(--sp-gutter) 9px; border:0; border-radius:0; box-shadow:none; margin-inline:calc(var(--sp-gutter) * -1); background:linear-gradient(180deg,rgb(var(--spotify-artwork-tone,82 77 52)),var(--sp-bg)); }
+:root[data-style='spotify'] .profile-hero::after { content:none; }
+:root[data-style='spotify'] .profile-page .profile-hero::before { content:''; position:absolute; inset:calc(-1 * (var(--sp-top) + 60px)) 0 0; z-index:-1; background:linear-gradient(rgb(var(--spotify-artwork-tone)),var(--sp-bg)); }
+:root[data-style='spotify'] .profile-page .profile-hero { position:relative; isolation:isolate; overflow:visible; }
+:root[data-style='spotify'] .profile-hero .profile-hero-actions { display:flex; align-items:center; gap:9px; }
+:root[data-style='spotify'] .profile-hero .profile-secondary { width:auto; padding:0 13px; }
+:root[data-style='spotify'] .spotify-more-playlists { display:flex; justify-content:center; align-items:center; margin:16px auto 0; padding:0 18px; }
+:root[data-style='spotify'] :is(.profile-avatar-wrap,.profile-avatar) { width:105px; height:105px; border-radius:50%; box-shadow:none; border:0; }
+:root[data-style='spotify'] .profile-hero-copy h1 { color:#fff; font-size:21px; letter-spacing:-.04em; margin:0 0 3px; }
+:root[data-style='spotify'] .profile-hero .profile-hero-actions { grid-column:1/-1; justify-content:start; }
+:root[data-style='spotify'] .profile-secondary { min-height:32px; border-radius:999px; background:transparent; border:1px solid #ffffff60; color:#fff; }
+:root[data-style='spotify'] .profile-collection { background:none; border:0; padding:0; }
+:root[data-style='spotify'] .profile-collection .profile-section-title h2,.spotify-profile-artists h2 { font-size:17px; font-weight:730; letter-spacing:-.03em; }
+:root[data-style='spotify'] .profile-playlist-grid { display:flex; flex-direction:column; gap:8px; }
+:root[data-style='spotify'] .profile-playlist-card { padding:0; border:0; border-radius:0; background:transparent; }
+:root[data-style='spotify'] .profile-playlist-open { display:grid; grid-template:1fr 1fr / 44px minmax(0,1fr); min-height:44px; align-items:center; gap:0 11px; width:100%; text-align:left; padding:0; }
+:root[data-style='spotify'] .profile-playlist-open > .playlist-cover { grid-row:1/3; width:44px; height:44px; border-radius:4px; }
+:root[data-style='spotify'] .profile-cover-play { display:none; }
+:root[data-style='spotify'] .profile-playlist-open strong { align-self:end; font-size:13px; }
+:root[data-style='spotify'] .profile-playlist-open small { align-self:start; color:var(--sp-dim); font-size:11px; }
+.spotify-profile-artists { display:grid; gap:8px; }
+.spotify-profile-artists .profile-person-row { justify-content:start; min-height:48px; padding:0; background:none; }
+.spotify-profile-artists .profile-person-row img { border-radius:50%; width:43px; height:43px; object-fit:cover; }
+:root[data-style='spotify'] .settings-card { background:#202020; border-color:transparent; border-radius:7px; }
+:root[data-style='spotify'] .queue-sheet { background:#242424; }
+
+:root[data-style='spotify'] #expanded-player-modal { background:#171717; }
+.spotify-player-background { position:absolute; inset:0; pointer-events:none; background:linear-gradient(180deg,transparent 20%,#171717c9),rgb(var(--spotify-artwork-tone,49 53 78)); transition:background-color .28s ease; }
+:root[data-style='spotify'] #expanded-player-modal .now-playing-content { max-width:min(550px,100%); padding:calc(var(--sp-top) + 9px) 22px var(--sp-bottom); scrollbar-width:none; scrollbar-gutter:auto; }
+:root[data-style='spotify'] #expanded-player-modal .player-primary-panel { height:auto; min-height:calc(var(--app-height) - var(--sp-top) - 61px); gap:10px; }
+:root[data-style='spotify'] #expanded-player-modal .now-playing-header { grid-template-columns:44px minmax(0,1fr) auto; min-height:43px; }
+:root[data-style='spotify'] #expanded-player-modal .now-playing-header .player-icon { width:36px; height:39px; }
+:root[data-style='spotify'] #expanded-player-modal .spotify-player-source span { color:#fff; font-size:12px; font-weight:730; margin:0; }
+:root[data-style='spotify'] #expanded-player-modal .player-art-stage { flex:1; min-height:0; padding-block:8px; margin-bottom:6px; }
+:root[data-style='spotify'] #expanded-player-modal .player-artwork { width:min(100%,49vh); height:auto; max-height:none; aspect-ratio:1; overflow:hidden; border-radius:4px; box-shadow:none; transform:none; background:#232323; }
+:root[data-style='spotify'] #expanded-player-modal .player-song-heading h1 { font-size:clamp(18px,4.6vw,23px); line-height:1.22; font-weight:760; letter-spacing:-.038em; }
+:root[data-style='spotify'] #expanded-player-modal .expanded-title-link { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+:root[data-style='spotify'] #expanded-player-modal .expanded-artist-link { font-size:13px; color:#edededbc; }
+:root[data-style='spotify'] .spotify-player-save { width:39px; flex:none; }
+:root[data-style='spotify'] .seek-compact input { background:linear-gradient(to right,#dedede var(--range-progress,0%),#ffffff4a var(--range-progress,0%)); box-shadow:none; }
+:root[data-style='spotify'] #expanded-player-modal .seek-bar input { height:4px; }
+:root[data-style='spotify'] #expanded-player-modal .seek-times { color:#f0f0f0b5; font-size:11px; }
+:root[data-style='spotify'] #expanded-player-modal .player-transport { gap:3px; padding:2px 0; }
+:root[data-style='spotify'] #expanded-player-modal .player-main-play { width:59px; height:59px; border-radius:50%; color:#101010; background:#fff; border:0; box-shadow:none; flex:none; }
+:root[data-style='spotify'] #expanded-player-modal .player-footer { display:flex; gap:6px; align-items:center; justify-content:start; margin-top:0; }
+:root[data-style='spotify'] #expanded-player-modal .player-footer .player-icon { color:#fff; padding:0; width:34px; height:34px; }
+:root[data-style='spotify'] #expanded-player-modal .player-footer .player-icon span { display:none; }
+:root[data-style='spotify'] .lyrics-preview-slot { margin:11px 0 0 }
+:root[data-style='spotify'] .lyrics-preview { border:0; border-radius:12px; background:color-mix(in srgb,rgb(var(--spotify-artwork-tone)) 68%,#bdc2fb); color:#fff; }
+:root[data-style='spotify'] .lyrics-preview>svg { color:inherit }
+:root[data-style='spotify'] .lyrics-full-view { background:#292936; border-radius:11px; }
+:root[data-style='spotify'] .lyrics-lines button[data-active='true'] { color:#fff; }
+:root[data-style='spotify'] .lyrics-lines button:not([data-active='true']) { color:#ffffff85; }
+
+@media (max-width:767px) {
+  :root[data-style='spotify'] .app-shell {
+    --sp-nav-bottom:max(8px,calc(var(--safe-bottom) - 4px));
+    --sp-nav-height:calc(58px + var(--sp-nav-bottom));
+    --sp-mini-height:56px;
+    --sp-offline-height:0px;
+    --sp-dock-padding:calc(var(--sp-nav-height) + var(--sp-offline-height) + 3px);
+  }
+  :root[data-style='spotify'] .app-shell:has(.spotify-mobile-nav .spotify-offline-status:not(:empty)) { --sp-offline-height:24px; }
+  :root[data-style='spotify'] .app-shell:has(#bottom-player-bar) { --sp-dock-padding:calc(var(--sp-nav-height) + var(--sp-mini-height) + var(--sp-offline-height) + 4px); }
+  :root[data-style='spotify'] .page-canvas { padding-bottom:var(--sp-dock-padding); }
+  :root[data-style='spotify'] .page-pane[data-route-view='settings'] .page-canvas { padding-bottom:24px; }
+  :root[data-style='spotify'] .dock-reveal:not(.mobile-dock-reveal) { position:absolute; bottom:0; width:100%; }
+  :root[data-style='spotify'] .app-dock { background:linear-gradient(0deg,#121212 66%,#121212db 88%,transparent 100%); }
+  .spotify-mobile-nav { display:block; }
+  .spotify-mobile-nav:has(.spotify-offline-status:not(:empty)) .spotify-nav { padding-bottom:0; min-height:calc(var(--sp-nav-height) - var(--sp-nav-bottom)); }
+  .spotify-mobile-nav .spotify-offline-status:not(:empty) { display:grid; place-items:center; height:calc(var(--sp-offline-height) + var(--sp-nav-bottom)); padding-bottom:var(--sp-nav-bottom); }
+  .spotify-nav { display:flex; align-items:start; justify-content:space-around; padding:7px 0 var(--sp-nav-bottom); min-height:var(--sp-nav-height); }
+  .spotify-nav button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; flex:1; min-width:0; min-height:40px; color:#b3b3b3; font-size:10px; white-space:nowrap; }
+  .spotify-nav button[aria-current='page'] { color:#fff; }
+  .spotify-nav button[aria-current='page'] svg.lucide-house { fill:currentColor; }
+  .spotify-nav button:active { transform:scale(.94); }
+  :root[data-style='spotify'] [data-spotify-mini-next] { display:none; }
+  :root[data-style='spotify'] .playlist-library-row .playlist-quick-play { display:none; }
+  :root[data-style='spotify'] #library-view:not([data-spotify-grid]) .playlist-library-open { padding-right:39px; }
+  :root[data-style='spotify'] #library-view:not([data-spotify-grid]) .playlist-library-open > .playlist-selection-mark { right:8px; }
+  :root[data-style='spotify'] .overlay-dialog { padding:var(--sp-top) 0 0; }
+  :root[data-style='spotify'] :is(.overlay-picker,.overlay-dialog) .dialog-sheet { padding-bottom:var(--sp-bottom); }
+}
+@media (min-width:768px) {
+  :root[data-style='spotify'] { --sp-gutter:28px; }
+  :root[data-style='spotify'] .bottom-player-bar { margin:0; border-radius:0; }
+  :root[data-style='spotify'] .mini-player-content { height:69px; }
+  :root[data-style='spotify'] .mini-artwork { width:47px; height:47px; }
+  :root[data-style='spotify'] #library-view:not([data-spotify-grid]) .playlist-library-list { max-width:800px; }
+  :root[data-style='spotify'] .spotify-collection-art { width:min(280px,44vh); }
+  :root[data-style='spotify'] .spotify-collection-info h1 { font-size:clamp(25px,4vw,40px); }
+  .spotify-shortcuts { grid-template-columns:repeat(4,minmax(0,1fr)); }
+}
+@media (orientation:landscape) and (max-height:540px) {
+  :root[data-style='spotify'] #expanded-player-modal .now-playing-content { max-width:850px; padding-inline:max(20px,var(--safe-left),var(--safe-right)); }
+  :root[data-style='spotify'] #expanded-player-modal .player-primary-panel { min-height:0; gap:6px 25px; }
+  :root[data-style='spotify'] #expanded-player-modal .player-artwork { width:min(100%,54vh); }
+  :root[data-style='spotify'] #expanded-player-modal .player-main-play { width:48px; height:48px; }
+}
+@media (min-width:768px) and (any-pointer:fine) {
+  :root[data-style='spotify'] #expanded-player-modal {
+    width:min(900px,100%);
+    max-width:none;
+    height:min(524px,100%);
+    border-radius:20px;
+    outline:none;
+  }
+  :root[data-style='spotify'] #expanded-player-modal .now-playing-content {
+    display:grid;
+    max-width:none;
+    padding:12px clamp(18px,3vw,32px) 22px;
+    grid-template:
+      "header header" auto
+      "cover  ." minmax(0,1fr)
+      "cover  title" auto
+      "cover  timeline" auto
+      "cover  transport" auto
+      "cover  actions" auto
+      "cover  lyrics" auto
+      "cover  ." minmax(0,1fr)
+      / minmax(0,1fr) minmax(0,1fr);
+    gap:clamp(4px,1vh,9px) clamp(20px,4vw,44px);
+  }
+  :root[data-style='spotify'] #expanded-player-modal .player-primary-panel { display:contents; }
+  :root[data-style='spotify'] #expanded-player-modal .now-playing-header {
+    grid-area:header;
+    display:grid;
+    grid-template-columns:88px minmax(0,1fr) 88px;
+  }
+  :root[data-style='spotify'] #expanded-player-modal .spotify-player-source span {
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  :root[data-style='spotify'] #expanded-player-modal .player-art-stage {
+    grid-area:cover;
+    container-type:size;
+    min-width:0;
+    padding:0;
+    margin:0;
+  }
+  :root[data-style='spotify'] #expanded-player-modal .player-artwork {
+    width:min(100%,45vh,410px);
+    width:min(100cqw,100cqh,410px);
+  }
+  :root[data-style='spotify'] #expanded-player-modal .player-song-heading { grid-area:title; }
+  :root[data-style='spotify'] #expanded-player-modal .player-song-heading h1 { font-size:clamp(22px,2.6vw,32px); }
+  :root[data-style='spotify'] #expanded-player-modal .player-timeline { grid-area:timeline; }
+  :root[data-style='spotify'] #expanded-player-modal .player-status:empty { min-height:0; }
+  :root[data-style='spotify'] #expanded-player-modal .player-transport { grid-area:transport; }
+  :root[data-style='spotify'] #expanded-player-modal .player-footer { grid-area:actions; }
+  :root[data-style='spotify'] #expanded-player-modal .lyrics-preview-slot {
+    grid-area:lyrics;
+    --lyric-preview-height:44px;
+    margin:0;
+  }
+  :root[data-style='spotify'] #expanded-player-modal .lyrics-preview-lines { font-size:14px; }
+  :root[data-style='spotify'] #expanded-player-modal .lyrics-preview-lines>span:nth-child(n+2) { display:none; }
+}
+@media (prefers-reduced-motion:reduce) {
+  :root[data-style='spotify'] :is(.bottom-player-bar,.spotify-player-background,.spotify-pill,.spotify-play-circle) { transition:none; }
+}
+
+
+:root[data-style='spotify'] body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif; }
+:root[data-style='spotify'] .player-drag-zone span { visibility:hidden; }
+:root[data-style='spotify'] .spotify-menu button.player-icon { width:auto; justify-content:flex-start; padding:0; }
+:root[data-style='spotify'] #expanded-player-modal .player-timeline .seek-bar input::-webkit-slider-runnable-track { background:linear-gradient(90deg,#c8e5d2 var(--range-progress),#ffffff4a var(--range-progress)); }
+:root[data-style='spotify'] #expanded-player-modal .player-timeline .seek-bar input::-webkit-slider-thumb { width:10px; height:10px; margin-top:-3px; }
+:root[data-style='spotify'] #expanded-player-modal .player-timeline .seek-bar input::-moz-range-thumb { width:10px; height:10px; }
+
+:root[data-style='spotify'] .profile-hero-actions > button { flex:none; }
+:root[data-style='spotify'] .profile-playlist-open :is(strong,small) { margin:0; font-weight:500; }
+:root[data-style='spotify'] .profile-section-title { margin-bottom:13px; }
+:root[data-style='spotify'] .spotify-profile-artists .profile-person-row { border:0; }
+:root[data-style='spotify'] .spotify-profile-artists .profile-person-row strong { font-size:14px; font-weight:500; }
+:root[data-style='spotify'] .spotify-mixed-results { gap:3px; }
+:root[data-style='spotify'] .spotify-mixed-results :is(.track-row,.catalog-card) { min-height:55px; }
+:root[data-style='spotify'] .spotify-search-rail input::placeholder { font-size:14px; }
+:root[data-style='spotify'] .artist-profile { border:0; border-radius:5px; }
+:root[data-style='spotify'] .artist-profile-art { border-radius:50%; }
+
+/* Listening stats */
+:root[data-style='spotify'] #recap-view { max-width: 1000px; margin-inline: auto; gap: 28px; }
+:root[data-style='spotify'] #recap-view .page-heading { min-height: 44px; margin: 0; }
+:root[data-style='spotify'] #recap-view .page-heading h1 { font-size: clamp(26px, 5vw, 36px); }
+:root[data-style='spotify'] #recap-view .page-heading > svg { width: 24px; height: 24px; color: var(--sp-dim); }
+:root[data-style='spotify'] #recap-view .recap-editions { gap: 20px; }
+:root[data-style='spotify'] .recap-edition {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+:root[data-style='spotify'] .recap-edition-heading { justify-content: start; margin-bottom: 8px; }
+:root[data-style='spotify'] .recap-edition-heading h2 { font-size: 22px; margin: 0; }
+:root[data-style='spotify'] .recap-edition-heading :is(.eyebrow, svg),
+:root[data-style='spotify'] .recap-ranking > header :is(svg, span) { display: none; }
+:root[data-style='spotify'] .recap-edition-date {
+  width: fit-content;
+  border: 0;
+  border-radius: 999px;
+  background: var(--sp-tile);
+  padding: 0 4px;
+  min-height: 44px;
+  gap: 4px;
+}
+:root[data-style='spotify'] .recap-edition-date strong { min-width: 74px; font-size: 13px; }
+:root[data-style='spotify'] .recap-edition-date button:disabled { opacity: .38; }
+:root[data-style='spotify'] .recap-edition-weekly .recap-edition-date { padding: 0 16px; }
+:root[data-style='spotify'] .recap-edition-note { color: var(--sp-dim); margin: 0 0 12px; }
+:root[data-style='spotify'] .recap-spotlight {
+  padding: 14px;
+  gap: 14px;
+  border-radius: 8px;
+  background: linear-gradient(115deg, #24443c, #252929);
+}
+:root[data-style='spotify'] .recap-edition-weekly .recap-spotlight {
+  background: linear-gradient(115deg, #383657, #292731);
+}
+:root[data-style='spotify'] .recap-spotlight-cover { width: clamp(82px, 24vw, 112px); height: auto; aspect-ratio: 1; border-radius: 4px; box-shadow: none; }
+:root[data-style='spotify'] .recap-spotlight h3 { font-size: clamp(18px, 4.6vw, 25px); margin: 4px 0 2px; }
+:root[data-style='spotify'] .recap-spotlight .eyebrow { color: #cce6df; font-size: 10px; letter-spacing: .07em; }
+:root[data-style='spotify'] .recap-spotlight span { color: #fff; font-weight: 650; margin-top: 6px; }
+:root[data-style='spotify'] .recap-edition-totals {
+  gap: 8px;
+  border: 0;
+  padding: 0;
+  margin: 10px 0 26px;
+}
+:root[data-style='spotify'] .recap-edition-totals > div {
+  gap: 0;
+  border: 0;
+  border-radius: 7px;
+  text-align: start;
+  background: var(--sp-tile);
+  padding: 9px 12px 10px;
+}
+:root[data-style='spotify'] .recap-edition-totals strong { font-size: clamp(18px, 6vw, 26px); line-height: 1.2; overflow-wrap: anywhere; }
+:root[data-style='spotify'] .recap-edition-totals span { color: var(--sp-dim); }
+:root[data-style='spotify'] .recap-edition-rankings { padding: 0; gap: 22px; }
+:root[data-style='spotify'] .recap-edition-rankings .recap-ranking { padding: 0 !important; border: 0; }
+:root[data-style='spotify'] .recap-ranking h3 { font-size: 18px; font-weight: 740; letter-spacing: -.03em; }
+:root[data-style='spotify'] .recap-ranked-row,
+:root[data-style='spotify'] .recap-history-row { min-height: 55px; border: 0; border-radius: 4px; }
+:root[data-style='spotify'] :is(.recap-ranked-row,.recap-history-row,.playlist-picker-choice):enabled:hover { background: #ffffff0d; }
+:root[data-style='spotify'] .recap-ranked-row img { width: 42px; height: 42px; border-radius: 4px; }
+:root[data-style='spotify'] .recap-ranking:nth-child(2) .recap-ranked-row img { border-radius: 50%; }
+:root[data-style='spotify'] :is(.recap-rank,.recap-history-row time,.recap-ranked-name small,.recap-history-row small,.recap-footnote) { color: var(--sp-dim); }
+:root[data-style='spotify'] .recap-count strong { color: #fff; font-size: 14px; }
+:root[data-style='spotify'] .recap-count { gap: 0; }
+:root[data-style='spotify'] .recap-edition-empty { padding: 22px 12px; background: var(--sp-tile); border-radius: 8px; gap: 8px; }
+:root[data-style='spotify'] .weekly-archive-button { align-self: start; background: var(--sp-tile); border: 0; font-weight: 650; }
+:root[data-style='spotify'] .weekly-archive-button span { color: var(--sp-dim); }
+:root[data-style='spotify'] .recap-history .section-heading { border-top: 1px solid #ffffff14; padding-top: 18px; }
+:root[data-style='spotify'] .recap-history .section-heading svg { display: none; }
+:root[data-style='spotify'] .recap-day h3 { border: 0; padding-bottom: 5px; }
+
+/* Add to playlist */
+:root[data-style='spotify'] .overlay-picker:has(> #song-playlist-picker) { --picker-bottom: 0px; padding-inline: 0; }
+:root[data-style='spotify'] #song-playlist-picker { background: #222; border-radius: 16px 16px 0 0; padding-bottom: var(--safe-bottom); }
+:root[data-style='spotify'] #song-playlist-picker::before {
+  content: '';
+  display: block;
+  width: 30px;
+  height: 4px;
+  margin: 8px auto 0;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: #ffffff46;
+}
+:root[data-style='spotify'] .playlist-picker-header {
+  border-color: #ffffff10;
+  padding: 4px max(12px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+}
+:root[data-style='spotify'] .playlist-picker-header h2 { font-size: 21px; font-weight: 750; letter-spacing: -.035em; }
+:root[data-style='spotify'] .playlist-picker-header p { color: var(--sp-dim); }
+:root[data-style='spotify'] .playlist-picker-options {
+  padding: 12px max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left));
+  scrollbar-gutter: auto;
+}
+:root[data-style='spotify'] .playlist-picker-create { display: flex; margin: 0 auto 10px; padding-inline: 18px; background: #fff; color: #121212; }
+:root[data-style='spotify'] .overlay-picker .playlist-picker-choice { min-height: 62px; padding: 6px 4px; gap: 12px; }
+:root[data-style='spotify'] .overlay-picker .playlist-picker-choice .playlist-row-art { width: 48px; height: 48px; border: 0; border-radius: 4px; }
+:root[data-style='spotify'] .playlist-picker-label { display: grid; gap: 2px; flex: 1; min-width: 0; }
+:root[data-style='spotify'] .playlist-picker-label strong { font-size: 14px; font-weight: 600; }
+:root[data-style='spotify'] .playlist-picker-label small { color: var(--sp-dim); font-size: 12px; }
+:root[data-style='spotify'] .playlist-picker-state { width: 28px; color: var(--sp-dim); }
+:root[data-style='spotify'] .playlist-picker-state .spotify-save-check { width: 24px; height: 24px; }

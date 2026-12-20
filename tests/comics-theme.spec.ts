@@ -85,7 +85,7 @@ async function verifyStage(dialog: Locator, cover: Locator, hero: typeof COMIC_H
 test('Comics picker persists the six hero choices, including Storm', async ({ page }) => {
   const settings = async () => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.getByText('Look & feel', { exact: true }).click();
+    await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   };
   await settings();
   await page.getByRole('button', { name: 'Comics theme' }).click();
@@ -121,14 +121,14 @@ for (const hero of COMIC_HEROES) {
       await page.addStyleTag({ content: size.light ? ':root { --safe-top: 20px; --safe-bottom: 0px; }' : ':root { --safe-top: 48px; --safe-bottom: 34px; }' });
       const prefix = '.sonora/comics-recovery/' + hero.id + '-' + size.name;
       const mini = page.locator('#bottom-player-bar');
-      await ready(mini.locator('.mini-cover-image'));
+      await ready(mini.locator('[data-page=front] .mini-cover-image'));
       await expect(mini.locator('.scrolling-title')).toHaveText(title);
       await actuallyInViewport(mini.getByRole('button', { name: 'Play', exact: true }), 44);
       await mini.screenshot({ path: prefix + '-mini.jpg', animations: 'disabled' });
 
       await mini.getByRole('button', { name: 'Open player for ' + title }).click();
       const expanded = page.getByRole('dialog', { name: 'Now playing', exact: true });
-      const expandedCover = expanded.locator('.player-cover-image');
+      const expandedCover = expanded.locator('[data-page=front] .player-cover-image');
       await ready(expandedCover);
       await verifyStage(expanded, expandedCover, hero, size.coverWidth, size.coverHeight);
       await expect(expanded.locator('.comic-song-title')).toHaveText(title);

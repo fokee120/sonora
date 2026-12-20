@@ -1,4 +1,4 @@
-export type TrackSource = 'gdrive' | 'ytmusic';
+export type TrackSource = 'gdrive' | 'ytmusic' | 'podcast';
 
 export interface Track {
   artistId?: string;
@@ -23,6 +23,18 @@ export interface Track {
   source?: TrackSource;
   /** YouTube video ID when source === 'ytmusic'. */
   sourceId?: string;
+  /** HTTPS audio enclosure published by the podcast provider. */
+  mediaUrl?: string;
+  podcastShowId?: string;
+  releasedAt?: string;
+}
+
+export interface PodcastShow {
+  id: string;
+  title: string;
+  publisher: string;
+  artworkUrl?: string;
+  url?: string;
 }
 
 export interface Album {
@@ -40,6 +52,7 @@ export interface Album {
 }
 
 export interface Artist {
+  followedAt?: number;
   id: string;
   name: string;
   artworkUrl?: string;
@@ -56,15 +69,22 @@ export interface EstimatedMatch {
 }
 
 export type PlaylistSort = 'custom'|'date-new'|'date-old'|'artist'|'album'|'title';
+export type FollowedPlaylistSource = {
+  profileId: string;
+  playlistId: string;
+  ownerName?: string;
+  snapshotAt?: number;
+  unavailable?: boolean;
+};
 export interface Playlist {
   customOrder?:string[];
-  savedFrom?:{profileId:string;playlistId:string};
+  savedFrom?: FollowedPlaylistSource;
   playback?: {shuffle?:boolean;sort?:PlaylistSort};
   keepDownloaded?: boolean;
   estimatedMatches?: EstimatedMatch[];
   pinnedAt?: number;
   lastPlayedAt?: number;
-  source?: { type: 'ytmusic' | 'youtube' | 'spotify' | 'file'; id: string; syncedAt?: number };
+  source?: { type: 'ytmusic' | 'youtube' | 'spotify' | 'file'; id: string; syncedAt?: number; spotifyTrackKeys?: string[] };
   id: string;
   title: string;
   description?: string;
@@ -89,6 +109,9 @@ export interface DownloadState {
   totalBytes: number;
   error?: string;
   downloadedAt?: number;
+  savedSeparately?: boolean;
+  networkDownloadAllowed?: boolean;
+  playlistRetentionUntil?: number;
 }
 
 export interface AudioBlobRecord {
@@ -150,19 +173,33 @@ export interface StorageQuotaInfo {
   downloadSizeMB: number;
 }
 
+export type SettingsSection = 'general' | 'playback' | 'appearance' | 'experimental' | 'downloads';
+
+export type CatalogRoute =
+  | { type: 'artist'; id: string; name?: string; returnTo?: CatalogBackRoute }
+  | { type: 'album'; id: string; artistId?: string; title?: string; artist?: string; sourceArtworkUrl?: string; fromLibrary?: boolean; returnTo?: CatalogBackRoute; reveal?: { trackId: string } };
+
+export type LibraryTab = 'playlists' | 'songs' | 'albums' | 'podcasts' | 'artists';
+
+export type CatalogBackRoute = { type: 'search'; query?: string; category?: 'podcasts' | 'artists' } | { type: 'library'; tab?: LibraryTab | 'downloads' } | { type: 'home'; section?: 'recents' } | { type: 'playlist'; id: string; profileId?: string; reveal?: { trackId: string } } | { type: 'following-artists' } | { type: 'suggested-artist-albums' } | CatalogRoute;
+
 export type ViewRoute =
-  | { type: 'home' }
-  | { type: 'search'; query?: string }
-  | { type: 'recap' }
-  | { type: 'library' }
+  | { type: 'home'; section?: 'recents' }
+  | { type: 'search'; query?: string; category?: 'podcasts' | 'artists' }
+  | { type: 'recap'; tab?: 'friends' | 'mine' }
+  | { type: 'library'; tab?: LibraryTab | 'downloads' }
   | { type: 'artists' }
-  | { type: 'artist'; id: string; name?: string }
+  | { type: 'following-artists' }
+  | { type: 'suggested-artist-albums' }
+  | CatalogRoute
   | { type: 'albums' }
-  | { type: 'album'; id: string; artistId?: string; title?: string; artist?: string; fromLibrary?: boolean }
   | { type: 'playlists' }
-  | { type: 'playlist'; id: string; profileId?: string }
+  | { type: 'playlist'; id: string; profileId?: string; reveal?: { trackId: string } }
   | { type: 'liked' }
+  | { type: 'podcast'; id: string; show: PodcastShow; from: 'library' | 'search' }
+  | { type: 'chat'; playlistId?: string }
+  | { type: 'shared-song'; id: string }
   | { type: 'downloads' }
-  | { type: 'profile'; id?: string }
+  | { type: 'profile'; id?: string; fromRecap?: boolean }
   | { type: 'profile-listening'; id: string; section: 'recap'|'history' }
-  | { type: 'settings' };
+  | { type: 'settings'; section?: SettingsSection };

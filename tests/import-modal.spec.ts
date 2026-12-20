@@ -16,7 +16,6 @@ for (const viewport of [{ width: 390, height: 667 }, { width: 667, height: 320 }
     const dialog = page.getByRole('dialog', { name: 'Import playlist' });
     await expect(dialog).toBeVisible();
     await page.getByRole('button', { name: 'Close import' }).click();
-    await page.getByText('Listening & tools', { exact: true }).click();
     const open = page.getByRole('button', { name: 'Import a playlist', exact: true });
     await open.scrollIntoViewIfNeeded();
     await open.click();
@@ -104,3 +103,50 @@ test('the compact plus menu imports YouTube playlists and can add individual vid
   await expect(page.locator('#playlist-detail-view').getByText(track.title, { exact: true })).toBeVisible();
   expect(calls).toEqual(['PLfixture123', track.videoId]);
 });
+
+for (const entry of ['settings', 'library'] as const) {
+  test(`${entry} import follows the visible viewport and keeps the URL and Fetch reachable`, async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('sonora:appearance:v1', JSON.stringify({ preset: 'default', style: 'spotify' }));
+      Object.defineProperty(navigator, 'standalone', { value: true });
+      const viewport = Object.assign(new EventTarget(), { width: 402, height: 874, scale: 1, offsetLeft: 0, offsetTop: 0 });
+      Object.defineProperty(window, 'visualViewport', { value: viewport, configurable: true });
+    });
+    await page.route('**/api/**', route => route.fulfill({ json: new URL(route.request().url()).pathname === '/api/account/session'
+      ? accountFixture()
+      : { status: 'ok', unchanged: true, tracks: [], albums: [], artists: [] } }));
+    await page.goto(entry === 'settings' ? '/?spotify=connected' : '/');
+    if (entry === 'library') {
+      await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Your Library', exact: true }).tap();
+      await page.getByRole('button', { name: 'New playlist', exact: true }).tap();
+    }
+    const dialog = page.getByRole('dialog', { name: entry === 'settings' ? 'Import playlist' : 'Create New Playlist' });
+    const url = dialog.getByRole('textbox', { name: 'Playlist URL' });
+    await url.tap();
+    await expect(url).toBeFocused();
+    await expect(url).toHaveCSS('font-size', '16px');
+    await expect(dialog).toHaveCSS('touch-action', 'pan-x pan-y');
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Object.assign(viewport, { height: 300, offsetTop: 26 });
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    await expect(page.locator('html')).toHaveClass(/keyboard-open/);
+    const fetch = dialog.getByRole('button', { name: 'Fetch', exact: true });
+    await expect.poll(async () => {
+      const bounds = await fetch.boundingBox();
+      const container = await dialog.boundingBox();
+      return !!bounds && !!container && bounds.y >= container.y && bounds.y + bounds.height <= 326;
+    }).toBe(true);
+    await url.fill('https://open.spotify.com/playlist/abc123');
+    await expect(fetch).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Object.assign(viewport, { height: 874, offsetTop: 0 });
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    await expect(page.locator('html')).not.toHaveClass(/keyboard-open/);
+  });
+}

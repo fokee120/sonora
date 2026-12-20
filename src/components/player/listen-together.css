@@ -1,0 +1,27 @@
+.together-launch { position: relative; flex-shrink: 0; }
+.together-launch[data-active] { color: var(--accent-readable, var(--accent)); }
+.together-dot { position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface-raised); }
+.spotify-home-header .together-launch { margin-inline-start: auto; }
+@media (min-width: 768px) { .together-launch[data-mobile-only] { display: none; } }
+.together-panel { display: grid; gap: 18px; padding: clamp(14px, 4vw, 24px); color: var(--text-primary); }
+.together-header, .together-row, .together-status { display: flex; gap: 10px; align-items: center; }
+.together-header h2 { font-size: 1.25rem; font-weight: 700; }
+.together-header > div, .together-row > strong, .together-row > div, .together-status > div { flex: 1; min-width: 0; }
+.together-header p, .together-status p, .together-empty, .together-row small { font-size: .82rem; color: var(--text-muted); }
+.together-avatar { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--selected); color: var(--accent-readable, var(--text-primary)); font-weight: 700; }
+.together-header .together-avatar { width: 44px; height: 44px; }
+.together-list { display: grid; gap: 8px; }
+.together-list h3 { font-size: .85rem; font-weight: 700; }
+.together-list h3 span { color: var(--text-muted); margin-inline-start: .25rem; }
+.together-row { min-height: 46px; }
+.together-row strong { display: block; overflow-wrap: anywhere; font-size: .9rem; }
+.together-row .action-button, .together-row .text-button { flex: none; min-height: 36px; }
+.together-status { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-active); padding: 10px 12px; }
+.together-status > svg { flex: none; color: var(--accent-readable, var(--accent)); }
+.together-invited { display: inline-flex; align-items: center; gap: 5px; font-size: .8rem; color: var(--text-muted); }
+.together-leave { justify-self: start; }
+.together-error { color: var(--text-primary); border-inline-start: 2px solid #f58484; padding-inline-start: 8px; }
+@media (max-width: 390px) {
+  .together-row { gap: 6px; }
+  .together-row .text-button { font-size: .75rem; }
+}

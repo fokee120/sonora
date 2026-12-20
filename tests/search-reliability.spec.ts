@@ -77,3 +77,118 @@ test('live typing stays out of history, while submitting and opening a result sa
   await expect(history).toHaveCount(0);
   await expect.poll(stored).toEqual([]);
 });
+
+for (const kind of ['Artists', 'Albums'] as const) {
+  test('returning to ' + kind.toLowerCase() + ' reuses fresh results and refreshes expired results', async ({ page }) => {
+    const start = Date.now();
+    await page.clock.setFixedTime(start);
+    let requests = 0;
+    let name = 'Original match';
+    await page.route('**/api/ytmusic/search?**', route => {
+      if (new URL(route.request().url()).searchParams.get('filter') !== kind.toLowerCase()) return route.fallback();
+      requests++;
+      return route.fulfill({ json: kind === 'Artists'
+        ? { artists: [{ name, browseId: 'UCcatalog' }] }
+        : { albums: [{ title: name, artist: 'Fixture Artist', browseId: 'MPREcatalog' }] } });
+    });
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
+    const leaveAndReturn = async () => {
+      await nav.getByRole('button', { name: 'Home', exact: true }).click();
+      await expect(nav.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page');
+      await nav.getByRole('button', { name: 'Search', exact: true }).click();
+    };
+    await page.getByRole('searchbox').fill('Catalog match');
+    await page.getByRole('button', { name: kind, exact: true }).click();
+    await expect(page.getByText('Original match', { exact: true })).toBeVisible();
+    expect(requests).toBe(1);
+
+    await leaveAndReturn();
+    await expect(page.getByText('Original match', { exact: true })).toBeVisible();
+    expect(requests).toBe(1);
+
+    name = 'Updated match';
+    await page.clock.setFixedTime(start + 6 * 60_000);
+    await leaveAndReturn();
+    await expect(page.getByText('Updated match', { exact: true })).toBeVisible();
+    await expect(page.getByText('Original match', { exact: true })).toHaveCount(0);
+    expect(requests).toBe(2);
+  });
+}
+
+test('Spotify search shows the artist while the album provider is still responding', async ({ page }) => {
+  await page.evaluate(async () => {
+    const path = '/src/lib/appearance.ts';
+    (await import(path)).chooseTheme('spotify');
+  });
+  let releaseAlbum!: () => void;
+  const albumGate = new Promise<void>(resolve => { releaseAlbum = resolve; });
+  await page.route('**/api/ytmusic/search?**', async route => {
+    const filter = new URL(route.request().url()).searchParams.get('filter');
+    if (filter === 'artists') return route.fulfill({ json: { artists: [{ name: 'Artist ready first', browseId: 'UCearly' }] } });
+    if (filter !== 'albums') return route.fallback();
+    await albumGate;
+    return route.fulfill({ json: { albums: [{ title: 'Album ready second', artist: 'Artist ready first', browseId: 'MPRElate' }] } });
+  });
+  const results = page.getByRole('region', { name: 'Search results' });
+  try {
+    await page.getByRole('searchbox').fill('two providers');
+    await expect(results.getByText('Artist ready first', { exact: true })).toBeVisible();
+    await expect(results.getByText('Album ready second', { exact: true })).toHaveCount(0);
+  } finally {
+    releaseAlbum();
+  }
+  await expect(results.getByText('Album ready second', { exact: true })).toBeVisible();
+});
+
+test('Spotify search keeps fresh matches and drops expired matches while refreshing', async ({ page }) => {
+  const start = Date.now();
+  await page.clock.setFixedTime(start);
+  await page.evaluate(async () => {
+    const path = '/src/lib/appearance.ts';
+    (await import(path)).chooseTheme('spotify');
+  });
+  let requests = 0;
+  let refreshing = false;
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/ytmusic/search?**', async route => {
+    const filter = new URL(route.request().url()).searchParams.get('filter');
+    if (filter !== 'artists' && filter !== 'albums') return route.fallback();
+    requests++;
+    const name = refreshing ? 'Current' : 'Original';
+    if (refreshing) await hold;
+    return route.fulfill({ json: filter === 'artists'
+      ? { artists: [{ name: name + ' artist', browseId: 'UCmixed' }] }
+      : { albums: [{ title: name + ' album', browseId: 'MPREmixed', artist: 'Fixture' }] } });
+  });
+  const results = page.getByRole('region', { name: 'Search results' });
+  const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  const leaveAndReturn = async () => {
+    await nav.getByRole('button', { name: 'Home', exact: true }).click();
+    await expect(nav.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page');
+    await nav.getByRole('button', { name: 'Search', exact: true }).click();
+  };
+  try {
+    await page.getByRole('searchbox').fill('mixed freshness');
+    await expect(results.getByText('Original artist', { exact: true })).toBeVisible();
+    await expect(results.getByText('Original album', { exact: true })).toBeVisible();
+    expect(requests).toBe(2);
+
+    await leaveAndReturn();
+    await expect(results.getByText('Original artist', { exact: true })).toBeVisible();
+    // Give the existing search debounce a chance to issue a duplicate lookup.
+    await page.waitForTimeout(500);
+    expect(requests).toBe(2);
+
+    refreshing = true;
+    await page.clock.setFixedTime(start + 6 * 60_000);
+    await leaveAndReturn();
+    await expect.poll(() => requests).toBe(4);
+    await expect(results.getByText('Original artist', { exact: true })).toHaveCount(0);
+    await expect(results.getByText('Original album', { exact: true })).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(results.getByText('Current artist', { exact: true })).toBeVisible();
+  await expect(results.getByText('Current album', { exact: true })).toBeVisible();
+});

@@ -62,7 +62,7 @@ export function CreatePlaylistModal({ isOpen, onClose, initialTrackId, onCreated
     }
   };
 
-  return <Overlay isOpen={isOpen} onClose={close} label="Create New Playlist">
+  return <Overlay isOpen={isOpen} onClose={close} label="Create New Playlist" keyboardAware>
     <div id="create-playlist-dialog" className="p-4 sm:p-5">
       <header className="section-heading mb-3">
         <h2>New playlist</h2>

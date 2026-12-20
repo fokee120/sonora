@@ -92,7 +92,7 @@ function watchUpdates(): void {
   watching = true;
   let controller = navigator.serviceWorker.controller;
   wasConnected = getConnectionState().lastChecked > 0 && getConnectionState().isOnline;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
+  const reconcileController = () => {
     const next = navigator.serviceWorker.controller;
     if (!next || next === controller) return;
     const replacing = !!controller;
@@ -102,7 +102,8 @@ function watchUpdates(): void {
       restartPending = true;
       applyWhenIdle();
     }
-  });
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', reconcileController);
 
   subscribeConnection(() => {
     const connection = getConnectionState();
@@ -113,6 +114,8 @@ function watchUpdates(): void {
   });
   const onOpen = () => {
     if (document.visibilityState !== 'visible') return;
+    // A suspended document can resume with a worker it has not observed yet.
+    reconcileController();
     updateRequested = true;
     checkForUpdate();
     applyWhenIdle();

@@ -69,7 +69,20 @@ for line in sys.stdin:
             except yt_dlp.utils.DownloadError:
                 # Some uploads need the standard configuration lookup to expose AAC.
                 info = client_for(client, resolving, node, fast=False).extract_info(url, download=False)
-            frame(b'D', json.dumps({'url': info['url'], 'duration': info.get('duration'), 'size': info.get('filesize'), 'format': info.get('ext')}))
+            candidates = []
+            urls = set()
+            for media in [info, *reversed(info.get('formats', []))]:
+                source = media.get('url')
+                if not source or source in urls or media.get('ext') not in ('m4a', 'mp3') or media.get('protocol') != 'https' or media.get('vcodec') != 'none':
+                    continue
+                candidates.append({'url': source, 'duration': info.get('duration'), 'format': media['ext']})
+                urls.add(source)
+                if len(candidates) == 4:
+                    break
+            frame(b'D', json.dumps({
+                'url': info['url'], 'duration': info.get('duration'), 'size': info.get('filesize'),
+                'format': info.get('ext'), 'candidates': candidates,
+            }))
             code = 0
         else:
             code = downloader.download([url])

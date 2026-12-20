@@ -76,6 +76,29 @@ import { randomBytes } from 'node:crypto';
 import { parseBuffer } from 'music-metadata';
 import { canRefreshDirectSource, DirectDownloader } from '../src/server/bridge/DirectDownloader.js';
 
+test('a failed staging directory leaves no download deadline running', async () => {
+  const root = await mkdtemp(resolve('.sonora/staging-test-'));
+  try {
+    await writeFile(join(root, '.sonora'), 'Blocks creation of the staging directory');
+    const script = [
+      "import { DirectDownloader } from './src/server/bridge/DirectDownloader.ts';",
+      "process.chdir(process.argv[1]);",
+      "try {",
+      "  await new DirectDownloader({ executable: process.execPath, args: [] }).download('abcdefghijk', new AbortController().signal);",
+      "  process.exitCode = 1;",
+      "} catch (error) {",
+      "  if (!['ENOTDIR', 'ENOENT', 'EEXIST'].includes(error.code)) throw error;",
+      "}",
+    ].join('\n');
+    const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script, root], {
+      encoding: 'utf8', timeout: 5000, windowsHide: true,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 const id = () => randomBytes(8).toString('base64url').slice(0, 11);
 async function fixture(mode = 'complete') {
   const root = await mkdtemp(resolve('.sonora/downloads-fixture-'));

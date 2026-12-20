@@ -55,10 +55,10 @@
 }
 .theme-design-aero .theme-sample-bars { display: none; }
 
-:root[data-style='aero'] :is(.app-shell,.page-pane) { background-color: var(--aero-page); }
+:root[data-style='aero'] :is(.app-shell,.page-pane,.page-backdrop) { background-color: var(--aero-page); }
 :root[data-style='aero'] .page-pane { overscroll-behavior-y: none; }
-:root[data-style='aero']:not([data-photo='true']) .page-pane {
-  /* Paint the scenery on the scrollport so pulling or scrolling its contents
+:root[data-style='aero']:not([data-photo='true']) :is(.page-pane,.page-backdrop) {
+  /* Paint the scenery behind the content so pulling or scrolling
      cannot expose the edge of the illustration. Fade into the pane's color. */
   background-image:
     var(--aero-sunlit-water),
@@ -68,14 +68,14 @@
   background-size: 100% 100%,100% 100%,cover;
   background-repeat: no-repeat;
 }
-:root[data-style='aero'] .page-pane[data-route-view='home'] { --aero-route-focus: 68% 50%; }
-:root[data-style='aero'] .page-pane[data-route-view='library'] { --aero-route-focus: 26% 64%; }
-:root[data-style='aero'] .page-pane:is([data-route-view='search'],[data-route-view='settings'],[data-route-view='downloads'],[data-route-view='recap'],[data-route-view='profile'],[data-route-view='profile-listening']) {
+:root[data-style='aero'] :is(.page-pane,.page-backdrop)[data-route-view='home'] { --aero-route-focus: 68% 50%; }
+:root[data-style='aero'] :is(.page-pane,.page-backdrop)[data-route-view='library'] { --aero-route-focus: 26% 64%; }
+:root[data-style='aero'] :is(.page-pane,.page-backdrop):is([data-route-view='search'],[data-route-view='settings'],[data-route-view='downloads'],[data-route-view='recap'],[data-route-view='profile'],[data-route-view='profile-listening']) {
   --aero-route-art: url('/themes/aero/skylight.svg');
   --aero-route-focus: 78% 20%;
 }
-:root[data-style='aero'] .page-pane:is([data-route-view='artist'],[data-route-view='album'],[data-route-view='playlist']) { --aero-route-focus: 76% 75%; }
-:root[data-style='aero'][data-photo='true'] .page-pane {
+:root[data-style='aero'] :is(.page-pane,.page-backdrop):is([data-route-view='artist'],[data-route-view='album'],[data-route-view='playlist']) { --aero-route-focus: 76% 75%; }
+:root[data-style='aero'][data-photo='true'] :is(.page-pane,.page-backdrop) {
   background-color: color-mix(in srgb,#e6f8fc max(66%,calc(var(--photo-dim) * 100%)),transparent);
 }
 :root[data-style='aero'] :is(.page-heading h1,.settings-page h1,.section-heading h2,.section-stack>h2,.brand) {
@@ -197,10 +197,6 @@
 :root[data-style='aero'] .song-list { padding: 3px; overflow: hidden; }
 :root[data-style='aero'] .track-row { background: #f0fbfdc4; border-color: #83b9ce25; color: var(--aero-ink); }
 :root[data-style='aero'] .track-row[data-current='true'] { background: linear-gradient(#e6fcf8,#b7eae1); box-shadow: inset 3px 0 #269378; }
-:root[data-style='aero'] .track-row:active { background: #c4edf6; }
-@media (hover:hover) and (pointer:fine) {
-  :root[data-style='aero'] .track-row:hover { background: #ddf6fc; }
-}
 :root[data-style='aero'] :is(.settings-input,.search-field,.header-search,.dialog-sheet input:not([type='range']):not([type='checkbox']):not([type='color']),.dialog-sheet textarea) {
   color: var(--aero-ink);
   border: 1px solid #6196b3aa;
@@ -256,6 +252,7 @@
   transition: transform 220ms var(--aero-spring),box-shadow 180ms ease,background-color 180ms ease;
 }
 :root[data-style='aero'] :is(.primary-button,.playlist-quick-play) { background: var(--aero-action); color: #103b51; border-color: var(--aero-key); }
+:root[data-style='aero'] :is(#playlist-detail-view,#album-detail-view) .action-button[aria-pressed='true'] { background:var(--aero-action); color:#103b51; border-color:var(--aero-key); box-shadow:var(--aero-rim),0 2px 4px #1a597d27; }
 :root[data-style='aero'] .hero-copy .primary-button {
   background: linear-gradient(#f8ffe6,#e6f9b7 45%,#aeda76 49%,#a1d285 88%,#e6ffd2);
   border-color: #699848;
@@ -470,13 +467,13 @@
   :root[data-style='aero'] .now-playing-content { gap: 6px; }
 }
 @media (orientation:landscape) and (max-height:500px) {
-  :root[data-style='aero'] :is(.now-playing-content,.has-lyrics .player-primary-panel) {
+  :root[data-style='aero'] :is(.now-playing-content,.player-with-preview .player-primary-panel) {
     grid-template-columns: minmax(0,.95fr) minmax(226px,1.05fr);
     grid-template-rows: 42px auto minmax(0,1fr);
     max-width: none;
     column-gap: 12px;
   }
-  :root[data-style='aero'] .has-lyrics .player-primary-panel { display: grid; min-height: 270px; }
+  :root[data-style='aero'] .player-with-preview .player-primary-panel { display: grid; min-height: 270px; }
   :root[data-style='aero'] .player-art-stage { grid-row: 2/4; padding: 6px; }
   :root[data-style='aero'] .player-console { grid-column: 2; grid-row: 3; justify-content: space-around; }
 }
@@ -591,12 +588,13 @@
   inset: auto;
   min-height: 0;
   padding: 3px 13px;
-  border: 1px solid #bbf8ff63;
-  border-radius: 13px;
-  background: #0742698a;
 }
-.aero-immersive .immersive-lyrics :is(button,p) { font-size: clamp(19px,4.1vw,32px) !important; color: #ffffffb3 !important; }
-.aero-immersive .immersive-lyrics button[data-current='true'] { color: #ecfff4 !important; }
+.aero-immersive .immersive-lyrics :is(button,p) {
+  font-size: clamp(19px,4.1vw,32px) !important;
+  color: #cce6f0 !important;
+  text-shadow: 0 1px 2px #052b46e0, 0 2px 9px #04223c85;
+}
+.aero-immersive .immersive-lyrics button[data-current='true'] { color: #f3fff8 !important; }
 
 @media (min-width:760px), (orientation:landscape) and (min-width:580px) {
   .aero-immersive .aero-immersive-layout,
@@ -646,11 +644,17 @@
     grid-row: 3;
     justify-self: center;
   }
+  /* Shade the water behind the lyrics without drawing a panel edge. */
+  .aero-immersive[data-lyrics='shown'] .immersive-shade::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse 43% 66% at 70% 50%, #032b4b78, #06375444 58%, transparent);
+  }
   .aero-immersive[data-lyrics='shown'] .immersive-lyrics {
     container-type: size;
     min-width: 0;
     padding: 0 clamp(12px,2vw,22px);
-    background: #063553aa;
     mask-image: linear-gradient(transparent,#000 18px,#000 calc(100% - 18px),transparent);
   }
   .aero-immersive[data-lyrics='shown'] .immersive-lyrics[data-synced='true']::before,
@@ -844,3 +848,40 @@
   box-shadow: var(--aero-rim),0 0 0 1px #6fa9c1,0 12px 26px #2075922c;
 }
 
+
+/* Listener profiles use the same beveled surfaces as the Aero library. */
+:root[data-style='aero'] .profile-hero {
+  padding: clamp(16px, 3vw, 28px);
+  background: radial-gradient(ellipse at 92% 10%, #fbfff8b8, transparent 62%), var(--aero-sheet);
+}
+:root[data-style='aero'] .profile-avatar {
+  border: 2px solid #efffff;
+  background: var(--aero-gloss);
+  color: var(--aero-deep);
+  box-shadow: 0 0 0 1px var(--aero-line), var(--aero-shadow);
+}
+:root[data-style='aero'] .profile-hero h1 { color: var(--aero-deep); line-height: 1.16; }
+:root[data-style='aero'] .profile-stat-links { flex-wrap: wrap; gap: 4px 8px; }
+:root[data-style='aero'] .profile-stat-links button { white-space: nowrap; }
+:root[data-style='aero'] :is(.profile-empty,.profile-privacy,.profile-playlist-card) {
+  border: 1px solid var(--aero-line);
+  border-radius: 12px;
+  background: var(--aero-sheet);
+  color: var(--aero-ink);
+  box-shadow: var(--aero-rim), var(--aero-shadow);
+}
+:root[data-style='aero'] .profile-playlist-card { padding: clamp(7px, 1.7vw, 12px); }
+:root[data-style='aero'] .profile-playlist-open > strong { color: var(--aero-deep); }
+:root[data-style='aero'] .profile-playlist-open > small { margin-block-end: 3px; }
+:root[data-style='aero'] :is(.profile-bottom-tabs button,.profile-name-edit input,.profile-photo-edit) {
+  border: 1px solid var(--aero-line);
+  background: var(--aero-gloss);
+  color: var(--aero-deep);
+  box-shadow: var(--aero-rim);
+}
+:root[data-style='aero'] .profile-bottom-tabs { flex-wrap: wrap; }
+:root[data-style='aero'] .profile-bottom-tabs button { min-width: min(128px, 100%); padding-inline: 16px; }
+@media (max-width: 375px) {
+  :root[data-style='aero'] .profile-hero { grid-template-columns: 64px minmax(0, 1fr); gap: 12px; }
+  :root[data-style='aero'] .profile-avatar-wrap { width: 64px; height: 64px; }
+}

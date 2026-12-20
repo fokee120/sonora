@@ -13,7 +13,8 @@ Copy `.env.example` to `.env` and fill only the settings you use. Never commit `
 1. Create a Google OAuth **Web application** client for your installation.
 2. Add your exact HTTPS origin to its authorized JavaScript origins. For local production testing, also allow `http://localhost:3000`.
 3. Set `GOOGLE_CLIENT_ID` to its public client ID and `SONORA_PUBLIC_ORIGIN` to your exact public origin, including the port when used.
-4. Restart the server and sign in through Settings. The app verifies Google identity on the server before creating its account session.
+4. Restart the server and open Sonora. Sign in with Google to join the waitlist. Accounts already on this server keep their access.
+5. Open **Sonora Server → Users → Waitlist**, select the account by its Google email, and choose **Approve**. The listener can use **Check status** to enter immediately without signing in again.
 
 Library metadata, playlists, favorites and listening records sync through this Sonora host. Profiles support independently public/private playlists, recap and history. Downloads and the automatic audio cache remain local to each device.
 
@@ -29,7 +30,7 @@ A private Tailscale listener is another option:
 tailscale serve --bg --https=8443 http://127.0.0.1:3000
 ```
 
-That command provides private Tailscale access. Public access needs an explicitly configured public proxy or tunnel. An ordinary HTTP LAN address does not provide the secure context iPhone service workers need.
+That command provides private Tailscale access. On Windows, the Sonora Server shortcut checks for an existing public Tailscale Funnel when the app listener starts. If the selected port is free and Funnel is already permitted by the tailnet, it publishes Sonora automatically. The shortcut uses 8443 by default or the port in a HTTPS Tailscale SONORA_PUBLIC_ORIGIN. It preserves occupied Tailscale routes and never publishes the admin port. Set SONORA_TAILSCALE_FUNNEL=false to disable the shortcut’s Funnel setup. An ordinary HTTP LAN address does not provide the secure context iPhone service workers need.
 
 In Safari, use Share → Add to Home Screen. Open the installed app online once and check Settings → Downloads for offline readiness. Explicitly download songs in that installed app. iOS may suspend long tasks when the app is backgrounded or closed; keep it open for large imports/downloads.
 
@@ -42,6 +43,8 @@ The optional Spotify PKCE connection uses `SPOTIFY_CLIENT_ID` and `SPOTIFY_REDIR
 ## Windows tray controller
 
 After building, double-click `Sonora Server.vbs` or run `scripts/server-control.ps1`. The controller runs the server with a tray menu and writes logs to `.sonora/logs/server-control.log`. Paths are resolved relative to the checkout. Machine-specific `.lnk` shortcuts are intentionally excluded from Git.
+
+Use **Logs** to search, filter by severity, pause live scrolling, copy a selection, or open the complete log file. **Users** shows pending requests, approved accounts, blocked accounts and visitors. Account actions apply to all devices signed in with that Google account. IP blocks are managed separately and apply to everyone on that address.
 
 ## Updating
 

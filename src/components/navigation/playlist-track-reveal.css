@@ -1,0 +1,49 @@
+.track-row-slot[data-playlist-reveal] .track-row,
+.track-row[data-play-selection] {
+  isolation: isolate;
+}
+
+.track-row-slot[data-playlist-reveal] .track-row::after,
+.track-row[data-play-selection]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+.track-row-slot[data-playlist-reveal] .track-row:not([data-play-selection])::after {
+  background: var(--playlist-reveal-fill, color-mix(in srgb, var(--accent) 23%, transparent));
+  animation: playlist-track-highlight .8s cubic-bezier(.2,.7,.3,1) both;
+}
+
+:root[data-style='spotify'] { --playlist-reveal-fill: #20352a; }
+:root[data-style='spotify'] :is(.track-row-slot[data-playlist-reveal] .track-row,.track-row[data-play-selection])::after { border-radius: 0; }
+:root[data-style='aero'] { --playlist-reveal-fill: #a8f1dc80; }
+:root[data-style='notebook'] { --playlist-reveal-fill: #f1d46d5c; }
+
+@keyframes playlist-track-highlight {
+  0% { opacity: 0; }
+  18%, 53% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.track-row[data-play-selection]::after {
+  background: #303030;
+  animation: song-play-selection 400ms ease-out both;
+}
+
+@keyframes song-play-selection {
+  from { opacity: .5; }
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .track-row-slot[data-playlist-reveal] .track-row:not([data-play-selection])::after {
+    animation: none;
+  }
+  .track-row[data-play-selection]::after {
+    animation-timing-function: steps(1, end);
+  }
+}

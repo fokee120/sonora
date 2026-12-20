@@ -17,6 +17,10 @@ export async function readAudioDuration(blob: Blob, signal?: AbortSignal): Promi
   signal?.throwIfAborted();
   if (!blob.size) throw new Error('The audio provider returned an empty file.');
   const bytes = new Uint8Array(await blob.arrayBuffer());
+  return readAudioBytesDuration(bytes, signal);
+}
+
+async function readAudioBytesDuration(bytes: Uint8Array, signal?: AbortSignal): Promise<number> {
   signal?.throwIfAborted();
   let duration: number | undefined;
   if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
@@ -31,6 +35,16 @@ export async function readAudioDuration(blob: Blob, signal?: AbortSignal): Promi
   signal?.throwIfAborted();
   assertAudioDuration(duration ?? 0, 0);
   return duration!;
+}
+
+/** Read and validate once when the caller needs an independent copy of the audio. */
+export async function validatedAudioCopy(blob: Blob, track: Track, signal?: AbortSignal): Promise<Blob> {
+  signal?.throwIfAborted();
+  if (!blob.size) throw new Error('The audio provider returned an empty file.');
+  const contents = await blob.arrayBuffer();
+  const duration = await readAudioBytesDuration(new Uint8Array(contents), signal);
+  assertAudioDuration(duration, track.duration);
+  return new Blob([contents], { type: blob.type });
 }
 
 export async function validateAudioBlob(blob: Blob, track: Track, signal?: AbortSignal, response?: Response): Promise<number> {

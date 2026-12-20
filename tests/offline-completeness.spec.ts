@@ -76,7 +76,8 @@ test('five-second EOF is rejected before storing a long song and offers retry', 
   await page.route('**/api/ytmusic/download/**', route => route.fulfill({ body: wav(5), headers: { 'content-type': 'audio/wav', 'X-Audio-Complete': 'true', 'X-Audio-Duration': '120' } }));
   const row = page.locator('#library-view').locator(`[id="track-row-${track.id}"]`).first();
   await row.hover(); await (await openSongOptions(page, row)).getByRole('button', { name: 'Download song', exact: true }).click();
-  await expect.poll(async () => (await state(page)).state?.status).toBe('failed');
+  // Validation failures still use the three five-second retry intervals.
+  await expect.poll(async () => (await state(page)).state?.status, { timeout: 20_000 }).toBe('failed');
   expect((await state(page)).stored).toBe(false);
   await expect(row.getByRole('alert')).toContainText(/incomplete|shorter/i);
   await expect((await openSongOptions(page, row)).getByRole('button', { name: 'Retry download', exact: true })).toBeVisible();
@@ -91,6 +92,10 @@ test('legacy truncated cache shows redownload, keeps catalog duration and other 
     const { dbService } = await import(dbPath);
     await dbService.saveTracks([track]);
     const blob = new Blob([new Uint8Array(bytes)], { type: 'audio/wav' });
+    // Production precaches the parser. Load it before disconnecting this
+    // Vite fixture, where service workers are disabled.
+    const audioPath = '/src/lib/offline/audioCompleteness.ts';
+    await (await import(audioPath)).readAudioDuration(blob);
     for (const id of [track.id, 'keep-other-download']) {
       await manager.audioStorage.save(id, blob);
       const state = { trackId: id, status: 'completed', progress: 100, bytesDownloaded: blob.size, totalBytes: blob.size };
@@ -101,7 +106,7 @@ test('legacy truncated cache shows redownload, keeps catalog duration and other 
   }, { track, bytes: [...wav(5)] });
   await context.setOffline(true);
   await page.locator('#library-view').getByText(track.title, {exact:true}).click();
-  await expect(page.getByTestId('dock-notices').getByRole('alert')).toContainText(/incomplete.*retry the download/i);
+  await expect(page.getByRole('group', { name: track.title + ' by ' + track.artist }).getByRole('alert')).toContainText(/incomplete.*retry the download/i);
   const result = await page.evaluate(async id => {
     const playerPath = '/src/lib/audio/PlayerEngine.ts', offlinePath = '/src/lib/offline/OfflineManager.ts';
     const { offlineManager: manager } = await import(offlinePath);
@@ -175,3 +180,29 @@ for (const [expected, actual] of [[26, 25], [5, 5], [0, 4]]) {
     expect(player.error).toBeNull();
   });
 }
+
+test('saves the verified album audio under the existing music video track ID', async ({ page }) => {
+  await setup(page, 30);
+  const song = {
+    ...track, id: 'ytm:omsBhh8vA7c', sourceId: 'omsBhh8vA7c', cloudKey: 'ytmusic://omsBhh8vA7c',
+    title: 'Kissing a Fool', artist: 'George Michael', album: 'Faith', duration: 281,
+  };
+  const calls: string[] = [];
+  const audio = wav(281);
+  await page.route('**/api/ytmusic/download/**', route => {
+    const id = new URL(route.request().url()).pathname.split('/').pop()!;
+    calls.push(id);
+    if (id !== '2oMBNwv4OW4') return route.fulfill({ status: 502, json: { error: 'Download forbidden' } });
+    return route.fulfill({ body: audio, headers: { 'content-type': 'audio/wav' } });
+  });
+  await page.evaluate(async song => {
+    const path = '/src/lib/offline/OfflineManager.ts';
+    await (await import(path)).offlineManager.downloadTrack(song);
+  }, song);
+  await expect.poll(() => page.evaluate(async id => {
+    const path = '/src/lib/offline/OfflineManager.ts';
+    const { offlineManager } = await import(path);
+    return { status: offlineManager.getDownloadState(id)?.status, saved: !!await offlineManager.audioStorage.get(id) };
+  }, song.id)).toEqual({ status: 'completed', saved: true });
+  expect(calls).toEqual(['2oMBNwv4OW4']);
+});

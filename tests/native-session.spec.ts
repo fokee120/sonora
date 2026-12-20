@@ -21,7 +21,10 @@ test.beforeEach(async({page})=>{
   };
  });
  await page.route('**/api/**',route=>route.fulfill({json:{status:'ok',tracks:[],artists:[],albums:[],user:null,authRequired:false}}));
+ await page.route('**/api/account/session*', route=>route.fulfill({json:{profile:{uid:'fixture',displayName:'Fixture'},expiresAt:Date.now()+86400000}}));
+ await page.route('**/api/account/library*', route=>route.fulfill({json:{unchanged:true}}));
  await page.goto('/');
+ await expect(page.getByRole('navigation')).toBeVisible();
 });
 
 async function seedNativeTransport(page:Page){
@@ -37,12 +40,13 @@ async function seedNativeTransport(page:Page){
   await e.playTrack(track,[track]);
  },{track,bytes:[...wave(20)]});
  await expect.poll(()=>page.evaluate(()=>(window as any).__transportEngine.getState().isPlaying)).toBe(true);
+ await expect.poll(()=>page.evaluate(()=>typeof (window as any).__handlers.seekto)).toBe('function');
 }
 
-test('iOS local playback delegates remote transport to the browser and accepts trusted native resume without app play callbacks',async({page})=>{
+test('iOS local playback registers transport controls and accepts trusted native resume without app play callbacks',async({page})=>{
  test.skip(!await page.evaluate(()=>!!navigator.mediaSession),'Native Media Session unavailable');
  await seedNativeTransport(page);
- expect(await page.evaluate(()=>({play:(window as any).__handlers.play,pause:(window as any).__handlers.pause}))).toEqual({play:null,pause:null});
+ expect(await page.evaluate(()=>({play:typeof (window as any).__handlers.play,pause:typeof (window as any).__handlers.pause}))).toEqual({play:'function',pause:'function'});
  await page.evaluate(()=>{const e=(window as any).__transportEngine;e.audio.currentTime=4;e.audio.pause();Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});});
  await expect.poll(()=>page.evaluate(()=>(window as any).__transportEngine.getState().isPlaying)).toBe(false);
  const paused=await page.evaluate(()=>{const e=(window as any).__transportEngine;return {time:e.audio.currentTime,src:e.audio.src,queue:e.getQueue()};});
@@ -73,7 +77,7 @@ test('native transport rejects synthetic autoplay and returns app handlers for f
  expect(recovery).toEqual({play:'function',pause:'function'});
  await page.evaluate(()=>(window as any).__remote('play'));
  await expect.poll(()=>page.evaluate(()=>(window as any).__transportEngine.getState().isPlaying)).toBe(true);
- expect(await page.evaluate(()=>(window as any).__handlers.play===null)).toBe(true);
+ expect(await page.evaluate(()=>typeof (window as any).__handlers.play)).toBe('function');
  await page.evaluate(()=>(window as any).__transportEngine.previewTrack((window as any).__transportTrack));
  expect(await page.evaluate(()=>({play:typeof(window as any).__handlers.play,pause:typeof(window as any).__handlers.pause}))).toEqual({play:'function',pause:'function'});
  await page.evaluate(()=>(window as any).__transportEngine.stopPreview(false));
@@ -93,7 +97,7 @@ test('native Pause during buffering remains authoritative and native replay rest
  await expect.poll(()=>page.evaluate(()=>typeof(window as any).__handlers.play)).toBe('function');
  await page.evaluate(()=>(window as any).__remote('play'));
  await expect.poll(()=>page.evaluate(()=>(window as any).__transportEngine.getState().isPlaying)).toBe(true);
- expect(await page.evaluate(()=>({play:(window as any).__handlers.play,pause:(window as any).__handlers.pause}))).toEqual({play:null,pause:null});
+ expect(await page.evaluate(()=>({play:typeof (window as any).__handlers.play,pause:typeof (window as any).__handlers.pause}))).toEqual({play:'function',pause:'function'});
 });
 
 test('offline validation parses bytes without acquiring any native audio session',async({page})=>{
@@ -186,3 +190,54 @@ test('real offline audio pauses, resumes, seeks and skips while background valid
  await expect.poll(async()=>(await state()).isPlaying).toBe(true);
  const end=await state();expect(end.error).toBeNull();expect(end.players).toBe(1);
 });
+
+for (const first of ['local', 'cloud'] as const) {
+ test('iPhone keeps a seek timeline across both sources starting with ' + first, async ({page}) => {
+  const audio=wave(25);
+  await page.route('**/api/ytmusic/stream/**', route => {
+   const range=/bytes=(\d+)-(\d*)/.exec(route.request().headers().range || '');
+   const start=Number(range?.[1] || 0), end=Number(range?.[2] || audio.length-1);
+   return route.fulfill({status:range?206:200,contentType:'audio/wav',body:audio.subarray(start,end+1),
+    headers:{'Accept-Ranges':'bytes',...(range?{'Content-Range':'bytes '+start+'-'+end+'/'+audio.length}:{})}});
+  });
+  await page.evaluate(async bytes => {
+   const p='/src/lib/audio/PlayerEngine.ts', o='/src/lib/offline/OfflineManager.ts', c='/src/lib/offline/AudioCache.ts';
+   const engine=(await import(p)).playerEngine, manager=(await import(o)).offlineManager;
+   await manager.initialization;
+   await (await import(c)).audioCache.setLimit(0);
+   const local='ytm:abcdefghijk';
+   await manager.audioStorage.save(local,new Blob([new Uint8Array(bytes)],{type:'audio/wav'}));
+   manager.downloadsCache.set(local,{trackId:local,status:'completed',progress:100});
+   if (Object.values((window as any).__handlers).some(Boolean)) throw Error('Transport claimed before first source');
+   const session=navigator.mediaSession, position=session.setPositionState.bind(session);
+   const reported: (MediaPositionState | undefined)[]=[];
+   session.setPositionState=value=>{reported.push(value);position(value);};
+   const set=session.setActionHandler.bind(session);
+   const activated:string[]=[];
+   const firstRegistration: number[]=[];
+   (window as any).firstRegistration=firstRegistration;
+   session.setActionHandler=(action,handler)=>{
+    if(handler && !firstRegistration.length) firstRegistration.push(engine.audio.currentTime);
+    if(action==='seekto' && handler && !engine.audio.paused && engine.audio.readyState>=3)
+      activated.push(engine.getState().playbackSource);
+    set(action,handler);
+   };
+   Object.assign(window,{reported,activated,engine});
+  },[...wave(20)]);
+  for (const source of [first, first==='local'?'cloud':'local']) {
+   const duration=source==='local'?20:25;
+   await page.evaluate(async ({source,duration})=>{
+    const id=source==='local'?'abcdefghijk':'lmnopqrstuv';
+    const track={id:'ytm:'+id,source:'ytmusic',sourceId:id,cloudKey:'ytmusic://'+id,title:source,artist:'Fixture',album:'Test',duration};
+    await (window as any).engine.playTrack(track,[track]);
+   },{source,duration});
+   await expect.poll(()=>page.evaluate(()=>(window as any).activated.at(-1))).toBe(source);
+   if(first==='local') expect(await page.evaluate(()=>(window as any).firstRegistration[0])).toBeGreaterThan(0);
+   const positions=await page.evaluate(()=>(window as any).reported);
+   expect(positions.at(-1)).toMatchObject({duration,playbackRate:1});
+   expect(positions.every(Boolean)).toBe(true);
+   await page.evaluate(()=>(window as any).__remote('seekto',{seekTime:6}));
+   await expect.poll(()=>page.evaluate(()=>(window as any).engine.audio.currentTime)).toBeGreaterThanOrEqual(6);
+  }
+ });
+}

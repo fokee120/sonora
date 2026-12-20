@@ -1,0 +1,60 @@
+.track-deck, .track-fade {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.track-deck-layer, .track-fade > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.track-deck-layer:not([data-page="front"]) {
+  pointer-events: none;
+}
+
+.track-deck-layer[data-page="standby"] {
+  visibility: hidden;
+}
+
+.track-deck :is(.mini-artwork, .shared-player-cover) {
+  background-image: url('/icon.svg');
+  background-position: center;
+  background-size: 45% auto;
+  background-repeat: no-repeat;
+  background-color: var(--surface-raised);
+}
+
+.mini-track .mini-track-slide {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.mini-deck-art {
+  flex: none;
+  /* A few pixels for the frame and themed artwork shadows. */
+  padding: 3px;
+  margin-block: -3px;
+  margin-inline-end: -3px;
+}
+
+.mini-deck-copy {
+  flex: 1;
+}
+
+.now-playing-content.player-with-preview {
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .now-playing-content.player-with-preview > .player-primary-panel {
+    display: grid;
+    min-height: 0;
+    grid-template-columns: minmax(90px, .8fr) minmax(210px, 1.2fr);
+    grid-template-rows: 40px auto auto auto auto;
+    gap: 4px 24px;
+  }
+}

@@ -1,4 +1,4 @@
-type ConnectionState = {isOnline: boolean; isChecking: boolean; lastChecked: number; audioCacheGeneration?: string};
+type ConnectionState = {isOnline: boolean; isChecking: boolean; lastChecked: number; audioCacheGeneration?: string; publicSongShareOrigin?: string};
 let state: ConnectionState = {isOnline: typeof navigator === 'undefined' || navigator.onLine, isChecking: false, lastChecked: 0};
 const listeners = new Set<() => void>();
 let pending: Promise<boolean> | null = null, active: AbortController | null = null, revision = 0;
@@ -24,6 +24,7 @@ export function checkServerConnection(): Promise<boolean> {
   const job = (async () => {
     let online = false;
     let audioCacheGeneration = state.audioCacheGeneration;
+    let publicSongShareOrigin = state.publicSongShareOrigin;
     // A PWA resuming on iOS or a busy mobile connection may fail the first
     // request. Confirm failure before disabling songs and stopping playback.
     for (let attempt = 0; attempt < 2 && !controller.signal.aborted; attempt++) {
@@ -33,18 +34,21 @@ export function checkServerConnection(): Promise<boolean> {
       const timer = setTimeout(abort, 6000);
       try {
         const response = await fetch('/api/health?t=' + Date.now(), {
-          signal: timeout.signal, cache: 'no-store', credentials: 'omit', priority: 'high',
+          signal: timeout.signal, cache: 'no-store', credentials: 'same-origin', priority: 'high',
         });
         if (response.ok && response.headers.get('content-type')?.includes('application/json')) {
           const data = await response.json();
           online = data.status === 'ok';
-          if (online) audioCacheGeneration = typeof data.audioCacheGeneration === 'string' ? data.audioCacheGeneration : undefined;
+          if (online) {
+            audioCacheGeneration = typeof data.audioCacheGeneration === 'string' ? data.audioCacheGeneration : undefined;
+            publicSongShareOrigin = typeof data.publicSongShareOrigin === 'string' ? data.publicSongShareOrigin : undefined;
+          }
         } else await response.body?.cancel();
       } catch { online = false; }
       finally { clearTimeout(timer); controller.signal.removeEventListener('abort', abort); }
       if (online) break;
     }
-    if (generation === revision) publish({isOnline: online, isChecking: false, lastChecked: Date.now(), audioCacheGeneration});
+    if (generation === revision) publish({isOnline: online, isChecking: false, lastChecked: Date.now(), audioCacheGeneration, publicSongShareOrigin});
     return isServerOnline();
   })().finally(() => { if (pending === job) { pending = null; active = null; } });
   pending = job;

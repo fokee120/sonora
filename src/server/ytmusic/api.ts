@@ -1,6 +1,7 @@
 import { sendAudioPrefix } from '../bridge/AudioPrefix.js';
 import {directStream} from '../bridge/DirectStream.js';
 import { Mp3Ranges } from '../bridge/Mp3Ranges.js';
+import { nativeAudioHandler } from '../bridge/NativeAudio.js';
 import {isRoutineAudioCancellation} from '../bridge/AudioCancellation.js';
 import {searchYoutubeVideos} from './youtubeSearch.js';
 import express from 'express';
@@ -11,6 +12,7 @@ import { youtubeMusicClient } from './YoutubeMusicClient.js';
 import { matchingUploads } from './matchingUploads.js';
 import { audioBackendService } from './AudioBackendService.js';
 import { directDownloader } from '../bridge/DirectDownloader.js';
+import { resolveProgressiveAudio, type ProgressiveAudioSource } from '../bridge/ProgressiveAudio.js';
 import { TransferSlots } from './transferSlots.js';
 
 import { beginDownloadJob, readDownloadJob, reportDownloadJob, updateDownloadJob, validDownloadRequestId } from '../bridge/DownloadJobs.js';
@@ -21,21 +23,24 @@ app.get('/api/ytmusic/bridge/stream-source',(req,res)=>{res.setHeader('Cache-Con
 app.use(express.json());
 let timingReports = 0;
 let startupReports = 0;
+let nativeSeekReports = 0;
 app.post('/api/ytmusic/bridge/playback-timing', (req, res) => {
-  const { trace, event, elapsedMs, readyState, networkState, bufferedSeconds, mediaError } = req.body || {};
+  const { trace, event, elapsedMs, readyState, networkState, bufferedSeconds, mediaError, position, duration, target } = req.body || {};
   const startupReport = event === 'startup_fallback' || event === 'startup_timeout'
     || (event === 'playing' && typeof elapsedMs === 'number' && elapsedMs >= 2_500);
   const ios = /iPhone|iPad|iPod|Macintosh.*Mobile/.test(req.get('User-Agent') || '');
-  if (process.env.SONORA_DEBUG_PLAYBACK !== 'true' && !(startupReport && ios)) return res.sendStatus(204);
+  const nativeReport = ['native_seek', 'native_seeked', 'native_resumed', 'native_error'].includes(event);
+  if (process.env.SONORA_DEBUG_PLAYBACK !== 'true' && !((startupReport || nativeReport) && ios)) return res.sendStatus(204);
   if (typeof trace !== 'string' || !/^[a-z0-9]{1,48}$/i.test(trace)
-    || (!startupReport && !['load_start','assign_src','loadstart','loadedmetadata','canplay','playing','waiting','stalled','error'].includes(event))
+    || (!startupReport && !nativeReport && !['load_start','assign_src','loadstart','loadedmetadata','canplay','playing','waiting','stalled','error'].includes(event))
     || !Number.isFinite(elapsedMs) || elapsedMs < 0) return res.sendStatus(400);
   const allowed = (number: unknown, max: number) => typeof number === 'number' && Number.isFinite(number) && number >= 0 && number <= max ? number : undefined;
-  if (startupReport ? startupReports++ < 120 : timingReports++ < 2000) {
-    console.log(startupReport ? '[playback startup]' : '[playback timing]', JSON.stringify({
+  if (nativeReport ? nativeSeekReports++ < 240 : startupReport ? startupReports++ < 120 : timingReports++ < 2000) {
+    console.log(nativeReport ? '[playback seek]' : startupReport ? '[playback startup]' : '[playback timing]', JSON.stringify({
       time: new Date().toISOString(), side: 'phone', trace, event, elapsedMs,
       readyState: allowed(readyState, 4), networkState: allowed(networkState, 3),
       bufferedSeconds: allowed(bufferedSeconds, 86400), mediaError: allowed(mediaError, 4),
+      ...(nativeReport ? { position: allowed(position, 86400), duration: allowed(duration, 86400), target: allowed(target, 86400) } : {}),
     }));
   }
   res.sendStatus(204);
@@ -212,6 +217,8 @@ app.get('/api/ytmusic/prefix/:videoId', (req, res) => {
   void sendAudioPrefix(req, res, req.params.videoId);
 });
 
+app.get('/api/ytmusic/stream/:videoId/source', nativeAudioHandler());
+app.get('/api/ytmusic/preview/:videoId', nativeAudioHandler(undefined, undefined, undefined, true));
 app.get(['/api/ytmusic/stream/:videoId', '/api/ytmusic/download/:videoId'], async (req, res) => {
   const startedAt = Date.now();
   const trace=typeof req.query.trace==='string'&&/^[a-z0-9]{1,48}$/i.test(req.query.trace)?req.query.trace:'untraced';
@@ -225,6 +232,8 @@ app.get(['/api/ytmusic/stream/:videoId', '/api/ytmusic/download/:videoId'], asyn
   const controller = new AbortController();
   let jobId: string | undefined;
   let releaseDownload:(()=>void)|undefined;
+  let progressiveSourceLookup: Promise<ProgressiveAudioSource> | undefined;
+  let cancelProgressiveSourceLookup: (() => void) | undefined;
   let clientDisconnected=false,timedOut=false;
   const cancel = () => {
     if (!res.writableFinished) {
@@ -274,6 +283,19 @@ app.get(['/api/ytmusic/stream/:videoId', '/api/ytmusic/download/:videoId'], asyn
     const format = isDownload && req.query.format !== 'mp3' && !isIOS ? 'webm' : 'mp3';
     const mimeType = format === 'mp3' ? 'audio/mpeg' : 'audio/webm';
 
+    // Keep one request-scoped resolver lease across the iOS ranged attempt and
+    // its queued direct-stream fallback. Otherwise the range's 5s wait can
+    // cancel extraction before a busy stream slot lets fallback reuse it.
+    if (isIOS && !isDownload && req.method === 'GET') {
+      const lookupController = new AbortController();
+      const lookupSignal = AbortSignal.any([
+        controller.signal, lookupController.signal, AbortSignal.timeout(30_000),
+      ]);
+      progressiveSourceLookup = resolveProgressiveAudio(videoId, lookupSignal);
+      void progressiveSourceLookup.catch(() => {});
+      cancelProgressiveSourceLookup = () => lookupController.abort();
+    }
+
     res.setHeader('Content-Type', mimeType);
     res.setHeader('X-Audio-Format', format);
     res.setHeader('Cache-Control', 'no-store');
@@ -281,9 +303,9 @@ app.get(['/api/ytmusic/stream/:videoId', '/api/ytmusic/download/:videoId'], asyn
 
     if (isDownload) {
       // Exact-upload direct transfer only; no real-time capture or alternate-song fallback.
-            const artifact = await directDownloader.download(videoId, controller.signal, format, state => {
-              if (jobId && !controller.signal.aborted) reportDownloadJob(jobId, state);
-            });
+      const artifact = await directDownloader.download(videoId, controller.signal, format, state => {
+        if (jobId && !controller.signal.aborted) reportDownloadJob(jobId, state);
+      });
       const title = typeof req.query.title === 'string' ? req.query.title.slice(0, 100).trim() : videoId;
       const safeTitle = title.replace(/[^a-zA-Z0-9-_ ]/g, '').trim() || videoId;
       const ext = format === 'mp3' ? 'mp3' : 'webm';
@@ -292,28 +314,41 @@ app.get(['/api/ytmusic/stream/:videoId', '/api/ytmusic/download/:videoId'], asyn
         if (jobId) updateDownloadJob(jobId, 'waiting_transfer');
         const releaseTransfer = await transferSlots.acquire(controller.signal);
         try {
-        controller.signal.throwIfAborted();
-        if (jobId) updateDownloadJob(jobId, 'transferring');
-        res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}.${ext}"`);
-        res.setHeader('X-Audio-Complete', 'true');
-        res.setHeader('X-Audio-Duration', String(artifact.duration));
-        res.setHeader('Content-Length', String(artifact.size));
-        res.status(200);
-        await pipeline(createReadStream(artifact.path), res, { signal: controller.signal });
+          controller.signal.throwIfAborted();
+          if (jobId) updateDownloadJob(jobId, 'transferring');
+          res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}.${ext}"`);
+          res.setHeader('X-Audio-Complete', 'true');
+          res.setHeader('X-Audio-Duration', String(artifact.duration));
+          res.setHeader('Content-Length', String(artifact.size));
+          res.status(200);
+          await pipeline(createReadStream(artifact.path), res, { signal: controller.signal });
+          if (jobId) updateDownloadJob(jobId, 'completed');
         } finally { releaseTransfer(); }
-      } finally { await artifact.dispose(); }
-      if(jobId)updateDownloadJob(jobId,'completed');
+      } finally {
+        try { await artifact.dispose(); }
+        catch (error) {
+          const code = (error as NodeJS.ErrnoException | null)?.code;
+          console.warn('[download] Temporary audio cleanup failed', code ?? 'filesystem error');
+        }
+      }
       return;
     }
 
-    if (isIOS) {
+    const iosSeek = isIOS && (start > 0 || typeof req.query.seekRevision === 'string');
+    if (isIOS && (iosSeek || req.query.seekFallback !== '1')) {
       const key = JSON.stringify([res.locals.account?.uid, sessionId, videoId, start, trace]);
       if (await mp3Ranges.serve(key, videoId, start, req, res, controller.signal, () => {
         res.locals.audioStarted?.();
         sourceState.source = 'yt-dlp';
         timing('first_response_bytes', { transport: 'range' });
-      })) return;
+      }, progressiveSourceLookup)) return;
       timing('mp3_ranges_unavailable');
+      // A replacement stream must support Safari's subsequent byte requests.
+      // An unbounded response to its probe can play briefly and then appear to end.
+      if (iosSeek) {
+        res.type('application/json').status(503).json({ error: 'seek_stream_unavailable' });
+        return;
+      }
     }
 
     // The encoder supplies a live MP3 byte stream of unknown length. Seeking
@@ -324,7 +359,7 @@ app.get(['/api/ytmusic/stream/:videoId', '/api/ytmusic/download/:videoId'], asyn
     timing('queue_enter');
     const release = await streamSlots.acquire(controller.signal);
     timing('queue_acquired');
-    const direct = directStream(videoId, controller.signal, start, trace);
+    const direct = directStream(videoId, controller.signal, start, trace, progressiveSourceLookup, cancelProgressiveSourceLookup);
     try {
       // Wait for audio before committing headers so startup errors can return JSON.
       const first = await direct.next();
@@ -376,6 +411,7 @@ app.get(['/api/ytmusic/stream/:videoId', '/api/ytmusic/download/:videoId'], asyn
       });
     }
   } finally {
+    cancelProgressiveSourceLookup?.();
     releaseDownload?.();
     clearTimeout(timeout);
     res.off('close', cancel);

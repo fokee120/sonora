@@ -1,3 +1,51 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {PlaybackRooms} from '../src/server/accounts/PlaybackRooms.js';
-test('only one device owns playback; transfer waits for acknowledgement and protects its snapshot',()=>{const r=new PlaybackRooms();r.heartbeat('a','phone','iPhone');r.heartbeat('a','pc','PC');assert.equal(r.claim('a','phone'),true);assert.equal(r.claim('a','pc'),false);const epoch=r.view('a','phone').epoch;r.heartbeat('a','phone','iPhone',{track:{id:'song'},queue:[],position:42,playing:true},false,epoch);r.command('a','pc',{action:'transfer',target:'pc'});assert.equal(r.view('a','phone').revoked,true);assert.equal(r.claim('a','pc'),false);r.heartbeat('a','phone','iPhone',{track:{id:'song'},queue:[],position:43,playing:true},true,epoch);const target=r.heartbeat('a','pc','PC',{track:null,queue:[],position:0,playing:false},false,epoch);assert.equal(target.owner,'pc');assert.equal(target.snapshot?.position,43);assert.equal(r.claim('a','phone'),false);assert.equal(r.claim('a','pc'),true);});
+const track={id:'song',title:'Song',artist:'Fixture',album:'Album',cloudKey:'fixture',duration:180};
+test('only one device owns playback; transfer waits for acknowledgement and protects its snapshot',()=>{const r=new PlaybackRooms();r.heartbeat('a','phone','iPhone');r.heartbeat('a','pc','PC');assert.equal(r.claim('a','phone'),true);assert.equal(r.claim('a','pc'),false);const epoch=r.view('a','phone').epoch;r.heartbeat('a','phone','iPhone',{track,queue:[],position:42,playing:true},false,epoch);r.command('a','pc',{action:'transfer',target:'pc'});assert.equal(r.view('a','phone').revoked,true);assert.equal(r.claim('a','pc'),false);r.heartbeat('a','phone','iPhone',{track,queue:[],position:43,playing:true},true,epoch);const target=r.heartbeat('a','pc','PC',{track:null,queue:[],position:0,playing:false},false,epoch);assert.equal(target.owner,'pc');assert.equal(target.snapshot?.position,43);assert.equal(r.claim('a','phone'),false);assert.equal(r.claim('a','pc'),true);});
 test('devices, commands and leases are isolated by account and stale owners expire',()=>{const r=new PlaybackRooms();r.heartbeat('a','pc','PC');r.heartbeat('b','phone','Phone');assert.equal(r.claim('a','pc'),true);assert.equal(r.claim('b','phone'),true);assert.throws(()=>r.command('b','phone',{action:'transfer',target:'pc'}),/no longer online/);r.command('a','pc',{action:'pause'});assert.equal(r.heartbeat('b','phone','Phone').commands.length,0);assert.equal(r.heartbeat('a','pc','PC').commands[0].action,'pause');const clock=Date.now;try{Date.now=()=>clock()+11000;assert.equal(r.view('a','pc').owner,null);}finally{Date.now=clock;}});
+
+test('live watchers wake on commands and keep them until the owner acknowledges a state', async () => {
+ const rooms = new PlaybackRooms();
+ rooms.heartbeat('a','pc','PC');
+ rooms.heartbeat('a','phone','Phone');
+ assert.ok(rooms.claim('a','pc'));
+ const {epoch,revision}=rooms.view('a','pc');
+ const paused={track,queue:[track],position:25,playing:false};
+ const options={applied:0};
+ rooms.heartbeat('a','pc','PC',paused,false,epoch,options);
+ const waiting=rooms.watch('a','pc',rooms.view('a','pc').revision,new AbortController().signal);
+ const sequence=rooms.command('a','phone',{action:'play'},'command-request-1');
+ await waiting;
+ assert.equal(rooms.command('a','phone',{action:'play'},'command-request-1'),sequence);
+ assert.equal(rooms.watchView('a','phone').snapshot?.playing,false);
+ assert.deepEqual(rooms.watchView('a','pc').commands.map(c=>c.sequence),[sequence]);
+ assert.deepEqual(rooms.heartbeat('a','pc','PC',undefined,false,epoch,options).commands.map(c=>c.sequence),[sequence]);
+ assert.ok(rooms.view('a','phone').revision>revision);
+ const initial=rooms.view('a','phone');
+ rooms.heartbeat('a','pc','PC',{...paused,queue:[],loading:true},false,epoch,{applied:sequence,keepQueue:true});
+ assert.equal(rooms.watchView('a','pc').commands.length,0);
+ assert.equal(rooms.view('a','phone').snapshot?.loading,true);
+ assert.equal(rooms.view('a','phone').snapshot?.queue.length,1);
+ assert.equal(rooms.view('a','phone',[],initial.queueRevision).snapshot?.queue.length,0);
+});
+
+test('late owner heartbeat cannot overwrite playback or its receipt', () => {
+ const rooms=new PlaybackRooms();
+ rooms.heartbeat('a','pc','PC');
+ rooms.heartbeat('a','phone','Phone');
+ rooms.claim('a','pc');
+ const {epoch}=rooms.view('a','pc');
+ const sequence=rooms.command('a','phone',{action:'play'},'phone-request');
+ const playing={track,queue:[track],position:18,playing:true};
+ rooms.heartbeat('a','pc','PC',playing,false,epoch,{stateSequence:5,applied:sequence});
+ rooms.heartbeat('a','pc','PC',{...playing,position:14,playing:false,loading:true},false,epoch,{stateSequence:4});
+ const view=rooms.watchView('a','phone');
+ assert.equal(view.snapshot?.playing,true);
+ assert.equal(view.snapshot?.position,18);
+ assert.equal(view.applied,sequence);
+ assert.deepEqual(view.receipt,{requestId:'phone-request',sequence});
+ const ownerView=rooms.watchView('a','pc');
+ assert.equal(ownerView.receipt,undefined);
+ assert.equal(ownerView.ownerStateSequence,5);
+ rooms.heartbeat('a','pc','PC',{...playing,playing:false},false,epoch,{stateSequence:ownerView.ownerStateSequence!+1});
+ assert.equal(rooms.watchView('a','phone').snapshot?.playing,false);
+});

@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createDownloadStaging, removeDownloadStaging } from './DownloadStaging.js';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
@@ -49,10 +50,8 @@ export async function finalizeFile(raw: string, path: string, expectedDuration: 
 }
 
 export async function finalizeDownload(chunks: AsyncGenerator<Buffer>, receipt: CaptureReceipt, format: 'webm' | 'mp3', signal: AbortSignal): Promise<DownloadArtifact> {
-  const root = resolve('.sonora/downloads');
-  await mkdir(root, { recursive: true });
-  const directory = await mkdtemp(join(root, 'download-'));
-  const dispose = () => rm(directory, { recursive: true, force: true });
+  const directory = await createDownloadStaging('download');
+  const dispose = () => removeDownloadStaging(directory);
   try {
     const raw = join(directory, 'capture.webm'), path = join(directory, `audio.${format}`);
     let bytes = 0;

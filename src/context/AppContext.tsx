@@ -13,11 +13,14 @@ import {
   ViewRoute,
   StorageQuotaInfo,
 } from '../types/index.js';
+import { withCatalogOrigin } from '../lib/navigation.js';
 import { migrateLegacyCatalog } from '../lib/legacyCatalogMigration.js';
 import { dbService } from '../lib/db.js';
+import { watchFollowedPlaylists } from '../lib/followedPlaylists.js';
 import { cacheArtwork } from '../lib/artwork.js';
 import { offlineManager } from '../lib/offline/OfflineManager.js';
-import { useNetworkState } from '../hooks/useNetworkState.js';
+import { useServerOnline } from '../hooks/useNetworkState.js';
+import { reconnectToServer } from '../lib/serverConnection.js';
 import {
   cachedSearchYoutubeMusic as searchYoutubeMusicApi,
   isYoutubeTrack,
@@ -37,7 +40,9 @@ interface AppContextType {
   tracks: Track[];
   albums: Album[];
   artists: Artist[];
+  setArtistFollowing: (artist: Artist, following: boolean) => Promise<void>;
   playlists: Playlist[];
+  editablePlaylists: Playlist[];
   playlistTrackIds: ReadonlySet<string>;
   favorites: Set<string>;
   history: { trackId: string; playedAt: number; track?: Track }[];
@@ -45,6 +50,7 @@ interface AppContextType {
   isLoadingLibrary: boolean;
   libraryError: string | null;
   refreshLibrary: () => Promise<void>;
+  saveLikedSong: (track: Track) => Promise<void>;
   addTracksToLibrary: (tracks: Track[]) => Promise<void>;
   saveAlbumToLibrary: (album: Album) => Promise<void>;
   removeAlbumFromLibrary: (id: string) => Promise<void>;
@@ -59,7 +65,8 @@ interface AppContextType {
   clearYtResults: () => void;
 
   playlistPickerTrack: Track | null;
-  setPlaylistPickerTrack: (track: Track | null) => void;
+  playlistPickerAliases?: readonly string[];
+  setPlaylistPickerTrack: (track: Track | null, aliases?: readonly string[]) => void;
 
   // Create Playlist Modal
   isCreatePlaylistOpen: boolean;
@@ -94,7 +101,8 @@ interface AppContextType {
     title: string,
     description?: string,
     initialTrackIds?: string[],
-    playback?: Playlist['playback']
+    playback?: Playlist['playback'],
+    artworkUrl?: string
   ) => Promise<Playlist>;
   updatePlaylist: (id: string, patch: Partial<Playlist>) => Promise<void>;
   deletePlaylist: (id: string) => Promise<void>;
@@ -111,8 +119,17 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isOnline, recheck: recheckConnection } = useNetworkState();
-  const [route, setRoute] = useState<ViewRoute>(() => ({ type: new URLSearchParams(location.search).has('spotify') ? 'settings' : 'home' }));
+  const isOnline = useServerOnline();
+  const [route, setRoute] = useState<ViewRoute>(() => {
+    const params = new URLSearchParams(location.search);
+    const song = params.get('song');
+    if (song && /^[\w-]{11}$/.test(song)) return { type: 'shared-song', id: song };
+    if (params.has('spotify')) return { type: 'settings', section: 'general' };
+    const profile = params.get('profile');
+    if (profile && /^[\w-]{1,128}$/.test(profile)) return { type: 'profile', id: profile };
+    return { type: 'home' };
+  });
+  const navigate = useCallback((next: ViewRoute) => setRoute(previous => withCatalogOrigin(next, previous)), []);
   useEffect(() => {
     try { localStorage.removeItem('gdrive_access_token'); localStorage.removeItem('gdrive_user'); } catch {}
   }, []);
@@ -121,11 +138,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [albums, setAlbums] = useState<Album[]>([]);
   const [artists, setArtists] = useState<Artist[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const editablePlaylists = useMemo(() => playlists.filter(playlist => !playlist.savedFrom), [playlists]);
   const playlistTrackIds = useMemo(() => {
     const ids = new Set<string>();
-    for (const playlist of playlists) for (const id of playlist.trackIds) ids.add(id);
+    for (const playlist of editablePlaylists) for (const id of playlist.trackIds) ids.add(id);
     return ids;
-  }, [playlists]);
+  }, [editablePlaylists]);
   const [favorites, setFavorites] = useState<Set<string>>(new Set());
   const [history, setHistory] = useState<{ trackId: string; playedAt: number; track?: Track }[]>([]);
   const [recentHistory, setRecentHistory] = useState<{ trackId: string; playedAt: number; track?: Track }[]>([]);
@@ -170,7 +188,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [saveDuration]);
 
 
-  const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
+  const [playlistPicker, setPlaylistPicker] = useState<{ track: Track; aliases?: readonly string[] } | null>(null);
+  const setPlaylistPickerTrack = useCallback((track: Track | null, aliases?: readonly string[]) => {
+    setPlaylistPicker(track ? { track, aliases } : null);
+  }, []);
 
   // Playlist Modal Controls
   const [isCreatePlaylistOpen, setIsCreatePlaylistOpen] = useState<boolean>(false);
@@ -223,6 +244,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const setArtistFollowing = useCallback(async (artist: Artist, following: boolean) => {
+    const updated = await dbService.setArtistFollowing(artist, following);
+    if (!updated) return;
+    setArtists(previous => [...previous.filter(item => item.id !== updated.id), updated]);
+  }, []);
+
   const addTracksToLibrary = useCallback(async (incoming: Track[]) => {
     if (incoming.length === 0) return;
     await dbService.saveTracks(incoming);
@@ -232,6 +259,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return Array.from(byId.values());
     });
   }, []);
+
+  const saveLikedSong = useCallback(async (track: Track) => {
+    await addTracksToLibrary([track]);
+    await dbService.addFavorite(track.id);
+    setFavorites(previous => new Set([...previous, track.id]));
+  }, [addTracksToLibrary]);
 
   const saveAlbumToLibrary = useCallback(async (album: Album) => {
     if (!album.tracks?.length) throw new Error('This album has no available songs.');
@@ -401,6 +434,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const downloadTrack = useCallback(async (track: Track) => {
     await offlineManager.downloadTrack(track);
+    if (track.source === 'podcast' && offlineManager.getDownloadState(track.id)) {
+      setTracks(previous => [...previous.filter(item => item.id !== track.id), track]);
+    }
   }, []);
 
   const removeDownload = useCallback(async (trackId: string) => {
@@ -439,19 +475,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => { if (isOnline) audioCache.enqueue(tracks); }, [tracks, isOnline]);
 
-  useEffect(()=>{const refresh=()=>{void dbService.getAllPlaylists().then(setPlaylists);void dbService.getAllTracks().then(setTracks);};window.addEventListener('sonora:imports-changed',refresh);let cacheTimer: ReturnType<typeof setTimeout> | undefined;const cacheChanged=()=>{if(cacheTimer) return;cacheTimer=setTimeout(()=>{cacheTimer=undefined;setDownloadCounter(n=>n+1);void dbService.getAllTracks().then(setTracks);},500);};window.addEventListener('sonora:cache-changed',cacheChanged);void resumeImports();const timer=setInterval(()=>{if(navigator.onLine){void resumeImports();void autoSyncImports();}},60000);return()=>{window.removeEventListener('sonora:imports-changed',refresh);window.removeEventListener('sonora:cache-changed',cacheChanged);if(cacheTimer)clearTimeout(cacheTimer);clearInterval(timer);};},[]);
+  useEffect(() => {
+    const refreshImported = () => {
+      void dbService.getAllPlaylists().then(setPlaylists);
+      void dbService.getAllTracks().then(setTracks);
+    };
+    const addPlayedTrack = (event: Event) => {
+      const track = (event as CustomEvent<Track>).detail;
+      setTracks(previous => previous.some(item => item.id === track.id) ? previous : [...previous, track]);
+    };
+    window.addEventListener('sonora:imports-changed', refreshImported);
+    window.addEventListener('sonora:played-track-saved', addPlayedTrack);
+    void resumeImports();
+    const timer = setInterval(() => {
+      if (navigator.onLine) {
+        void resumeImports();
+        void autoSyncImports();
+      }
+    }, 60_000);
+    return () => {
+      window.removeEventListener('sonora:imports-changed', refreshImported);
+      window.removeEventListener('sonora:played-track-saved', addPlayedTrack);
+      clearInterval(timer);
+    };
+  }, []);
   useEffect(() => {
     const refresh = () => { void dbService.getAllPlaylists().then(setPlaylists); };
     window.addEventListener('sonora:playlist-offline-changed', refresh);
     return () => window.removeEventListener('sonora:playlist-offline-changed', refresh);
   }, []);
+  useEffect(() => {
+    const changed = (event: Event) => {
+      const { playlist, tracks } = (event as CustomEvent<{ playlist?: Playlist; tracks: Track[] }>).detail;
+      if (playlist) setPlaylists(previous => previous.some(item => item.id === playlist.id)
+        ? previous.map(item => item.id === playlist.id ? playlist : item) : [playlist, ...previous]);
+      if (tracks.length) setTracks(previous => [...new Map([...previous, ...tracks].map(track => [track.id, track])).values()]);
+    };
+    window.addEventListener('sonora:followed-playlist-changed', changed);
+    const stop = watchFollowedPlaylists();
+    return () => {
+      stop();
+      window.removeEventListener('sonora:followed-playlist-changed', changed);
+    };
+  }, []);
+
   // Playlist management
   const createPlaylist = useCallback(
     async (
       title: string,
       description?: string,
       initialTrackIds?: string[],
-      playback?: Playlist['playback']
+      playback?: Playlist['playback'],
+      artworkUrl?: string
     ): Promise<Playlist> => {
       const newPl: Playlist = {
         id: 'pl_' + Math.random().toString(36).substring(2, 10),
@@ -459,6 +534,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         description: description?.trim() || '',
         trackIds: initialTrackIds ? Array.from(new Set(initialTrackIds)) : [],
         ...(playback && { playback }),
+        ...(artworkUrl && { artworkUrl }),
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
@@ -477,7 +553,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const changesOrder = !!(patch.playback?.sort || patch.customOrder);
     const edit = (orderEdits.current.get(id) ?? 0) + 1;
     if (changesOrder) orderEdits.current.set(id, edit);
-    const updated=await dbService.mutatePlaylist(id, latest=>({...latest,...patch,...(patch.playback?{playback:{...latest.playback,...patch.playback}}:{}),id,updatedAt:Date.now()}));
+    const updated = await dbService.mutatePlaylist(id, latest => {
+      if (latest.savedFrom) {
+        const { pinnedAt, lastPlayedAt } = patch;
+        if ('pinnedAt' in patch || 'lastPlayedAt' in patch) {
+          return { ...latest, ...('pinnedAt' in patch && { pinnedAt }), ...('lastPlayedAt' in patch && { lastPlayedAt }) };
+        }
+        throw Error('Create a copy to edit this playlist.');
+      }
+      return { ...latest, ...patch, ...(patch.playback && { playback: { ...latest.playback, ...patch.playback } }), id, updatedAt: Date.now() };
+    });
     if (!updated) return;
     setPlaylists(previous => previous.map(p => p.id === id ? updated : p));
     if (changesOrder) {
@@ -494,6 +579,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addTracksToPlaylist = useCallback(async (playlistId: string, ids: string[]) => {
     const updated = await dbService.mutatePlaylist(playlistId, playlist => {
+      if (playlist.savedFrom) throw Error('Create a copy to edit this playlist.');
       const existing = new Set(playlist.trackIds);
       const additions = [...new Set(ids)].filter(id => !existing.has(id));
       return additions.length ? { ...playlist, trackIds: [...playlist.trackIds, ...additions], updatedAt: Date.now() }
@@ -511,7 +597,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const removeTrackFromPlaylist = useCallback(
     async (playlistId: string, trackId: string) => {
-      const updated=await dbService.mutatePlaylist(playlistId, pl=>({...pl,trackIds:pl.trackIds.filter(id=>id!==trackId),updatedAt:Date.now()}));
+      const updated = await dbService.mutatePlaylist(playlistId, playlist => {
+        if (playlist.savedFrom) throw Error('Create a copy to edit this playlist.');
+        return { ...playlist, trackIds: playlist.trackIds.filter(id => id !== trackId), updatedAt: Date.now() };
+      });
       if(updated)setPlaylists(previous=>previous.map(p=>p.id===playlistId?updated:p));
     },
     [playlists]
@@ -549,13 +638,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     <AppContext.Provider
       value={{
         route,
-        navigate: setRoute,
+        navigate,
         isOnline,
-        recheckConnection,
+        recheckConnection: reconnectToServer,
         tracks,
         albums,
         artists,
+        setArtistFollowing,
         playlists,
+        editablePlaylists,
         playlistTrackIds,
         favorites,
         history,
@@ -564,6 +655,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         libraryError,
         refreshLibrary,
         addTracksToLibrary,
+        saveLikedSong,
         saveAlbumToLibrary,
         removeAlbumFromLibrary,
         removeLibraryItems,
@@ -573,7 +665,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ytSearchError,
         searchYoutubeMusic,
         clearYtResults,
-        playlistPickerTrack,
+        playlistPickerTrack: playlistPicker?.track ?? null,
+        playlistPickerAliases: playlistPicker?.aliases,
         setPlaylistPickerTrack,
         isCreatePlaylistOpen,
         createPlaylistInitialTrackId,

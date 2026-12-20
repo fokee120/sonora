@@ -1,7 +1,7 @@
 import {isIP} from 'node:net';
 import express, {type Request, type Response, type NextFunction} from 'express';
 import {randomBytes,randomUUID,createHmac,timingSafeEqual} from 'node:crypto';
-import {authenticatedAccount} from '../accounts/googleLibrary.js';
+import {authenticatedAccount,listGoogleAccounts,setGoogleAccountAccess} from '../accounts/googleLibrary.js';
 import fs from 'node:fs';
 import path from 'node:path';
 interface Visitor {id:string;name:string;accountId?:string;device:string;ip?:string;connection?:string;browser?:string;userAgent?:string;firstSeen:number;lastSeen:number;activity:string;blocked:boolean;}
@@ -35,10 +35,10 @@ export class VisitorAccess {
  }
  private signature(id:string){return createHmac('sha256',this.token).update(id).digest('hex');}
  private cookies(req:Request){return Object.fromEntries((req.headers.cookie||'').split(';').map(s=>{const at=s.indexOf('=');return[s.slice(0,at).trim(),s.slice(at+1)];}));}
- private account(req:Request){
-  return authenticatedAccount(req, process.env.SONORA_ACCOUNT_FILE || path.join(this.directory,'google-library.json'));
- }
+ private get accountFile(){return process.env.SONORA_ACCOUNT_FILE || path.join(this.directory,'google-library.json');}
+ private account(req:Request){return authenticatedAccount(req, this.accountFile);}
  middleware=(req:Request,res:Response,next:NextFunction)=>{
+  if(req.path.toLowerCase().replace(/\/$/,'')==='/api/account/logout')return next();
   if(req.path==='/api/health'||req.path.includes('diagnostic')||req.path.endsWith('/playback-timing')||req.path==='/sw.js'||req.path.startsWith('/assets/'))return next();
   if(!req.path.startsWith('/api/')&&!req.accepts('html'))return next();
   const cookie=this.cookies(req).sonora_visitor||'', parts=cookie.split('.');
@@ -69,7 +69,7 @@ export class VisitorAccess {
   }
   // Google sets its session cookie during sign-in. Link on completion before the
   // next heartbeat; older clients may still have a path-scoped auth cookie.
-  if(req.path==='/api/account/google')res.once('finish',()=>{
+  if(req.path.toLowerCase().replace(/\/$/,'')==='/api/account/google')res.once('finish',()=>{
    const headers=res.getHeader('set-cookie');const list=Array.isArray(headers)?headers:[String(headers||'')];
    const session=list.find(c=>c.startsWith('sonora_session='))?.split(';')[0];
    if(session){const proxy={headers:{cookie:session}} as Request;const a=this.account(proxy);if(a){user!.accountId=a.uid;user!.name=a.name;this.dirty=true;}}
@@ -83,7 +83,46 @@ export class VisitorAccess {
    if(req.headers.origin||!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')||!/^[a-f0-9]{64}$/.test(value)||!timingSafeEqual(Buffer.from(value),Buffer.from(this.token)))return res.sendStatus(403);
    res.setHeader('Cache-Control','no-store');next();
   });
-  router.get('/users',(_req,res)=>res.json({blockedIPs:[...this.bannedIPs],users:[...this.users.values()].map(u=>({...u,userBlocked:u.blocked||!!u.accountId&&this.bannedAccounts.has(u.accountId),ipBlocked:!!u.ip&&this.bannedIPs.has(u.ip),blocked:u.blocked||!!u.accountId&&this.bannedAccounts.has(u.accountId)||!!u.ip&&this.bannedIPs.has(u.ip),online:Date.now()-u.lastSeen<75000||!!this.streams.get(u.id)?.size})).sort((a,b)=>Number(b.online)-Number(a.online)||b.lastSeen-a.lastSeen)}));
+  router.get('/users',(_req,res)=>{
+   const identities=listGoogleAccounts(this.accountFile);
+   const accessByAccount=new Map(identities.map(account=>[account.uid,account.access]));
+   const activeByAccount=new Map<string, boolean>();
+   const latestByAccount=new Map<string, Visitor>();
+   const now=Date.now();
+   const users=[...this.users.values()].map(user=>{
+    const userBlocked=user.blocked||!!user.accountId&&(this.bannedAccounts.has(user.accountId)||accessByAccount.get(user.accountId)==='blocked');
+    const ipBlocked=!!user.ip&&this.bannedIPs.has(user.ip);
+    const online=now-user.lastSeen<75000||!!this.streams.get(user.id)?.size;
+    if(user.accountId){
+     const latest=latestByAccount.get(user.accountId);
+     if(!latest||user.lastSeen>latest.lastSeen)latestByAccount.set(user.accountId,user);
+     if(online&&!userBlocked&&!ipBlocked)activeByAccount.set(user.accountId,true);
+    }
+    return {...user,userBlocked,ipBlocked,blocked:userBlocked||ipBlocked,online};
+   }).sort((a,b)=>Number(b.online)-Number(a.online)||b.lastSeen-a.lastSeen);
+   const accounts=identities.map(account=>{
+    const latest=latestByAccount.get(account.uid);
+    const access=this.bannedAccounts.has(account.uid)?'blocked':account.access;
+    return {uid:account.uid,name:account.name,email:account.email,access,requestedAt:account.requestedAt,
+     lastSeen:latest?.lastSeen||0,online:activeByAccount.has(account.uid),activity:latest?.activity||'',
+     ip:latest?.ip,ipBlocked:!!latest?.ip&&this.bannedIPs.has(latest.ip),device:latest?.device,
+     browser:latest?.browser,connection:latest?.connection,visitorId:latest?.id};
+   });
+   res.json({blockedIPs:[...this.bannedIPs],users,accounts});
+  });
+  router.post('/account-access',express.json({limit:'2kb'}),(req,res)=>{
+   const {uid,access}=req.body||{};
+   if(typeof uid!=='string'||uid.length>128||!['approved','pending','blocked'].includes(access))return res.sendStatus(400);
+   if(!setGoogleAccountAccess(uid,access,this.accountFile))return res.sendStatus(404);
+   if(access==='approved')this.bannedAccounts.delete(uid);
+   for(const user of this.users.values()){
+    if(user.accountId!==uid)continue;
+    if(access==='approved')user.blocked=false;
+    else for(const stream of this.streams.get(user.id)||[])stream.destroy();
+   }
+   this.dirty=true;this.flush();
+   res.json({ok:true,access});
+  });
   router.post('/ip-access',express.json({limit:'2kb'}),(req,res)=>{
    const ip=req.body?.ip;
    if(typeof ip!=='string'||!isIP(ip)||['127.0.0.1','::1'].includes(ip)||typeof req.body.blocked!=='boolean')return res.status(400).json({error:'Select a valid remote IP address'});

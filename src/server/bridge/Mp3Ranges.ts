@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { TransferSlots } from '../ytmusic/transferSlots.js';
 import { prepareRangedMp3, type PreparedMp3 } from './DirectStream.js';
+import type { ProgressiveAudioSource } from './ProgressiveAudio.js';
 
 const MAX_FLIGHTS = 24;
 const STARTUP_BYTES = 128 * 1024;
@@ -147,9 +148,9 @@ export class Mp3Ranges {
     finally { release(); }
   }
 
-  private async open(videoId: string, start: number, flight: Flight) {
+  private async open(videoId: string, start: number, flight: Flight, sharedSource?: Promise<ProgressiveAudioSource>) {
     const signal = flight.controller.signal;
-    const plan = await this.prepare(videoId, start, signal);
+    const plan = await this.prepare(videoId, start, signal, sharedSource);
     signal.throwIfAborted();
     if (!plan || !Number.isSafeInteger(plan.size) || plan.size <= 0) return;
     const body = new Mp3Body(plan.size, this.transcode(plan, signal),
@@ -160,7 +161,7 @@ export class Mp3Ranges {
 
   async serve(
     key: string, videoId: string, start: number, req: Request, res: Response, signal: AbortSignal,
-    firstByte: () => void,
+    firstByte: () => void, sharedSource?: Promise<ProgressiveAudioSource>,
   ): Promise<boolean> {
     let flight = this.flights.get(key);
     if (!flight) {
@@ -173,7 +174,7 @@ export class Mp3Ranges {
         controller: new AbortController(), readers: 0, committed: false, ready: Promise.resolve(undefined),
       };
       this.flights.set(key, created);
-      created.ready = this.open(videoId, start, created).catch(() => undefined);
+      created.ready = this.open(videoId, start, created, sharedSource).catch(() => undefined);
       flight = created;
     }
     clearTimeout(flight.idle);

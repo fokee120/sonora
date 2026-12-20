@@ -32,6 +32,15 @@ type Worker = {
   busy: boolean;
 };
 
+type WorkerState = Pick<Worker, 'busy' | 'stopping'>;
+
+export function shouldRetainWarmPlaybackWorker(worker: WorkerState, pool: Iterable<WorkerState>, keepWarm: boolean) {
+  if (!keepWarm || worker.busy || worker.stopping) return false;
+  // Keep the first idle worker only. In particular, do not count busy workers
+  // as warm candidates: a free resolver must remain ready during peak playback.
+  return [...pool].find(candidate => !candidate.busy && !candidate.stopping) === worker;
+}
+
 const workers = new Set<Worker>();
 let pythonPromise: Promise<string> | undefined;
 let keepPlaybackWarm = false;
@@ -56,7 +65,8 @@ function idle(worker: Worker) {
   worker.busy = false;
   if (worker.stopping) return;
   worker.idle = setTimeout(() => {
-    if (keepPlaybackWarm && ![...workers].some(other => other !== worker && !other.stopping)) return;
+    worker.idle = undefined;
+    if (shouldRetainWarmPlaybackWorker(worker, workers, keepPlaybackWarm)) return;
     worker.stopping = true;
     // EOF shuts down both Python and its Windows virtual-environment launcher.
     worker.process.stdin.end();

@@ -7,13 +7,13 @@ async function seed(page:any){
  await page.reload();await expect(page.locator('#bottom-player-bar')).toBeVisible();
 }
 test('recap counts repeats, browses periods, keeps full history and fits phone/desktop',async({page})=>{
- await seed(page);const nav=page.getByRole('navigation',{name:'Main navigation'});await expect(nav.getByRole('button')).toHaveText(['Home','Search','Recap','Library']);await nav.getByRole('button',{name:'Recap'}).click();
+ await seed(page);const nav=page.getByRole('navigation',{name:'Main navigation'});await expect(nav.getByRole('button')).toHaveText(['Home','Search','Library']);await page.getByRole('button',{name:/Listening Recap/}).click();await page.getByRole('button',{name:'My recap'}).click();
  await expect(page.locator('.recap-edition-daily .recap-edition-totals')).toContainText('6');
- const songs=page.locator('.recap-ranking').nth(0);await expect(songs.locator('.recap-ranked-name strong')).toHaveText(['Zulu','Alpha','Gamma']);await expect(songs.locator('.recap-count strong')).toHaveText(['3','2','1']);
- const artists=page.locator('.recap-ranking').nth(1);await expect(artists.locator('.recap-ranked-name strong')).toHaveText(['Beta','Zulu','Alpha']);await expect(artists.locator('.recap-count strong')).toHaveText(['3','2','1']);
- await expect(page.locator('.recap-ranking').nth(2).locator('.recap-count strong')).toHaveText(['5','1']);
+ const songs=page.locator('.recap-edition-daily .recap-ranking').nth(0);await expect(songs.locator('.recap-ranked-name strong')).toHaveText(['Zulu','Alpha','Gamma']);await expect(songs.locator('.recap-count strong')).toHaveText(['3','2','1']);
+ const artists=page.locator('.recap-edition-daily .recap-ranking').nth(1);await expect(artists.locator('.recap-ranked-name strong')).toHaveText(['Beta','Zulu','Alpha']);await expect(artists.locator('.recap-count strong')).toHaveText(['3','2','1']);
+ await expect(page.locator('.recap-edition-daily .recap-ranking').nth(2).locator('.recap-count strong')).toHaveText(['5','1']);
  await expect(page.locator('.recap-day h3').first()).toContainText(new Date().toLocaleDateString('en-US',{weekday:'long'}));
- await page.getByRole('button',{name:/Previous weekly recaps/}).click();await expect(page.getByRole('combobox',{name:'Choose weekly recap'})).toBeVisible();await expect(page.locator('.weekly-archive .recap-edition-date strong')).toHaveText(/\d{2}\/\d{2}\/\d{4} .+ \d{2}\/\d{2}\/\d{4}/);
+ await expect(page.locator('.recap-edition-weekly .recap-edition-date strong')).toHaveText(/\d{2}\/\d{2}\/\d{4} .+ \d{2}\/\d{2}\/\d{4}/);
  for(let i=0;i<3;i++)await page.getByRole('button',{name:'Show more history'}).click();await expect(page.locator('.recap-history-row')).toHaveCount(311);await expect(page.getByRole('button',{name:'Show more history'})).toHaveCount(0);await expect(page.locator('.recap-day h3').last()).toContainText(/\d{2}\/\d{2}\/\d{4}/);
  for(const theme of ['classic','notebook','retro','gotham']){await page.evaluate(async id=>{const p='/src/lib/appearance.ts';(await import(p)).chooseTheme(id);},theme);for(const width of [320,390,1440]){await page.setViewportSize({width,height:900});const overflow=await page.locator('#recap-view').evaluate(e=>e.scrollWidth-e.clientWidth);if(overflow>1)console.log(theme,width,await page.locator('#recap-view').evaluate(e=>[...e.querySelectorAll('*')].filter(n=>n.getBoundingClientRect().right>e.getBoundingClientRect().right+1).map(n=>({class:n.className,width:n.getBoundingClientRect().width,text:n.textContent?.slice(0,60)}))));expect(overflow).toBeLessThanOrEqual(1);expect(await page.locator('body').evaluate(e=>e.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);}}
  await page.setViewportSize({width:390,height:844});await page.locator('#main-content-scroll').evaluate(e=>e.scrollTop=0);await page.screenshot({path:'.sonora/qa/recap-gotham.png'});
@@ -40,14 +40,14 @@ test('player tilt stays stable during updates and changes with tracks in both th
  }
 });
 test('recap handles empty, missing genre, offline history and recoverable errors',async({page,context})=>{
- await seed(page);await page.evaluate(async()=>{const p='/src/lib/db.ts';const db=await(await import(p)).getDB();await db.clear('history');window.dispatchEvent(new Event('sonora:history-changed'));});await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Recap'}).click();await expect(page.getByText('Your story starts with a song.',{exact:true})).toBeVisible();
- await page.evaluate(async()=>{const p='/src/lib/db.ts';const db=(await import(p)).dbService;await db.addHistory('removed-song',{id:'removed-song',title:'Still remembered',artist:'Past artist',album:'Old record',cloudKey:'',duration:100});});await expect(page.locator('.recap-history-row')).toContainText('Still remembered');await expect(page.locator('.recap-ranking').nth(2)).toContainText(/Genre details.*available/);
+ await seed(page);await page.evaluate(async()=>{const p='/src/lib/db.ts';const db=await(await import(p)).getDB();await db.clear('history');window.dispatchEvent(new Event('sonora:history-changed'));});await page.getByRole('button',{name:/Listening Recap/}).click();await page.getByRole('button',{name:'My recap'}).click();await expect(page.getByText('Your story starts with a song.',{exact:true})).toBeVisible();
+ await page.evaluate(async()=>{const p='/src/lib/db.ts';const db=(await import(p)).dbService;await db.addHistory('removed-song',{id:'removed-song',title:'Still remembered',artist:'Past artist',album:'Old record',cloudKey:'',duration:100});});await expect(page.locator('.recap-history-row')).toContainText('Still remembered');await expect(page.locator('.recap-edition-daily .recap-ranking').nth(2)).toContainText(/Genre details.*available/);
  await context.setOffline(true);await expect(page.locator('.recap-history-row')).toContainText('Past artist');await context.setOffline(false);
  await page.evaluate(async()=>{const p='/src/lib/db.ts';const db=(await import(p)).dbService;const original=db.getPlayHistory;db.getPlayHistory=async()=>{db.getPlayHistory=original;throw new Error('fixture');};window.dispatchEvent(new Event('sonora:history-changed'));});await expect(page.getByRole('alert')).toContainText(/couldn.t load/);await page.getByRole('button',{name:'Try again',exact:true}).click();await expect(page.locator('.recap-history-row')).toContainText('Still remembered');
 });
-test('swipes move continuously through Search, Recap and Library',async({page})=>{
+test('swipes move directly between Search and Library',async({page})=>{
  await seed(page);await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Search',exact:true}).click();
  async function swipe(selector:string,dx:number){const box=(await page.locator(selector).boundingBox())!;await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2+dx,box.y+box.height/2,{steps:12});await page.mouse.up();}
- await swipe('#search-view h1',-130);await expect(page.locator('#recap-view')).toBeVisible();await expect(page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Recap'})).toHaveAttribute('aria-current','page');
- await swipe('#recap-view h1',-130);await expect(page.locator('#library-view')).toBeVisible();await swipe('#library-view h1',130);await expect(page.locator('#recap-view')).toBeVisible();
+ await swipe('#search-view h1',-130);await expect(page.locator('#library-view')).toBeVisible();
+ await swipe('#library-view h1',130);await expect(page.locator('#search-view')).toBeVisible();
 });

@@ -293,3 +293,70 @@ test('Back reuses the previous buffered song without another network request', a
   })).toBe(true);
   expect(await page.locator('audio[data-sonora-player]').getAttribute('src')).toMatch(/^blob:/);
 });
+
+test('an offline skip prepares the first playable song after an unavailable queue entry', async ({ page }) => {
+  let reachable = true;
+  await page.route('**/api/**', route => {
+    const endpoint = new URL(route.request().url()).pathname;
+    if (endpoint === '/api/health' && !reachable) return route.fulfill({ status: 503 });
+    if (endpoint === '/api/account/session') return route.fulfill({ json: { profile: { uid: 'offline-queue-fixture' }, expiresAt: Date.now() + 86_400_000 } });
+    if (endpoint === '/api/account/library') return route.fulfill({ json: { unchanged: true } });
+    return route.fulfill({ json: { status: 'ok', tracks: [], albums: [], artists: [], enabled: false } });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('navigation')).toBeVisible();
+  reachable = false;
+  const queue = [...tracks, { ...tracks[1], id: 'ytm:12345678901', sourceId: '12345678901', cloudKey: 'ytmusic://12345678901', title: 'Downloaded third song' }, { ...tracks[1], id: 'ytm:01234567890', sourceId: '01234567890', cloudKey: 'ytmusic://01234567890', title: 'Unavailable last song' }]
+    .map(track => ({ ...track, duration: 20 }));
+  const manual = { ...queue[0], id: 'ytm:10987654321', sourceId: '10987654321', cloudKey: 'ytmusic://10987654321', title: 'One-time pick' };
+  await page.evaluate(async ({ queue, manual, bytes }) => {
+    const offlinePath = '/src/lib/offline/OfflineManager.ts';
+    const playerPath = '/src/lib/audio/PlayerEngine.ts';
+    const networkPath = '/src/lib/serverConnection.ts';
+    const { offlineManager } = await import(offlinePath);
+    const { playerEngine } = await import(playerPath);
+    (await import(networkPath)).markNetworkOffline();
+    await offlineManager.whenReady();
+    for (const track of [queue[0], queue[2], manual]) {
+      await offlineManager.audioStorage.save(track.id, new Blob([new Uint8Array(bytes)], { type: 'audio/wav' }));
+      offlineManager.downloadsCache.set(track.id, { trackId: track.id, status: 'completed', progress: 100 });
+    }
+    (window as any).__queueEngine = playerEngine;
+    await playerEngine.playTrack(queue[0], queue);
+  }, { queue, manual, bytes: [...wav(20)] });
+
+  await expect.poll(() => page.evaluate(() => (window as any).__queueEngine.preparedNext?.id)).toBe(queue[2].id);
+  const assigned = await page.evaluate(async () => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    const engine = (window as any).__queueEngine;
+    const prepared = engine.preparedNext.url;
+    const audio = engine.audio;
+    engine.next();
+    await Promise.resolve();
+    return { samePlayer: engine.audio === audio, usedPreparedSource: audio.src === prepared, track: engine.getState().currentTrack.id };
+  });
+  expect(assigned).toEqual({ samePlayer: true, usedPreparedSource: true, track: queue[2].id });
+  await expect.poll(() => page.evaluate(() => (window as any).__queueEngine.getState().isPlaying)).toBe(true);
+
+  // Return to the start, then consume a manual song on the way to the last downloaded entry.
+  const state = () => page.evaluate(() => {
+    const engine = (window as any).__queueEngine;
+    return { id: engine.getState().currentTrack?.id, playing: engine.getState().isPlaying };
+  });
+  const next = () => page.evaluate(() => (window as any).__queueEngine.next());
+  await page.evaluate(manual => {
+    const engine = (window as any).__queueEngine;
+    engine.setRepeatMode('all');
+    engine.previous(true);
+    engine.addToQueue(manual);
+  }, manual);
+  await expect.poll(state).toEqual({ id: queue[0].id, playing: true });
+  await next();
+  await expect.poll(state).toEqual({ id: manual.id, playing: true });
+  await next();
+  await expect.poll(state).toEqual({ id: queue[2].id, playing: true });
+  await next();
+  await expect.poll(state).toEqual({ id: queue[0].id, playing: true });
+  await next();
+  await expect.poll(state).toEqual({ id: queue[2].id, playing: true });
+});

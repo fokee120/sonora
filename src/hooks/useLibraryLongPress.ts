@@ -8,7 +8,7 @@ function collectionId(target: EventTarget) {
 
 export function useLibraryLongPress(onSelect: (id: string) => void, selectionActive: boolean) {
   const press = useRef<{ pointerId: number; x: number; y: number; timer: number } | null>(null);
-  const suppress = useRef<string | undefined>(undefined);
+  const suppress = useRef(false);
   useEffect(() => () => { window.clearTimeout(press.current?.timer); }, []);
 
   const cancel = () => {
@@ -20,14 +20,14 @@ export function useLibraryLongPress(onSelect: (id: string) => void, selectionAct
     onPointerDownCapture(event: PointerEvent) {
       if (!event.isPrimary) { cancel(); return; }
       cancel();
-      suppress.current = undefined;
+      suppress.current = false;
       const id = collectionId(event.target);
       if (!id || selectionActive || event.button !== 0) return;
       const { pointerId, clientX: x, clientY: y } = event;
       press.current = {
         pointerId, x, y,
         timer: window.setTimeout(() => {
-          suppress.current = id;
+          suppress.current = true;
           onSelect(id);
         }, 480),
       };
@@ -46,8 +46,8 @@ export function useLibraryLongPress(onSelect: (id: string) => void, selectionAct
       if (!selectionActive && !press.current) onSelect(id);
     },
     onClickCapture(event: MouseEvent) {
-      if (suppress.current && collectionId(event.target) === suppress.current) {
-        suppress.current = undefined;
+      if (suppress.current && event.detail > 0) {
+        suppress.current = false;
         event.preventDefault();
         event.stopPropagation();
       }

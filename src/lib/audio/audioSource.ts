@@ -27,21 +27,44 @@ export function bridgeHeaders(): Record<string, string> {
   return { 'X-Session-Id': getBridgeSessionId() };
 }
 
-export function youtubeStreamUrl(track: Track, start = 0): string {
+function youtubePlaybackUrl(track: Track, native: boolean, start: number): string {
   const videoId = youtubeVideoId(track);
   if (!/^[\w-]{11}$/.test(videoId)) throw new Error('Invalid YouTube track. Search for it again.');
   // Session ID as query param (<audio src> can't set headers) — isolates
   // this user's playback from other concurrent users on the bridge.
-  return `/api/ytmusic/stream/${encodeURIComponent(videoId)}?session=${encodeURIComponent(getBridgeSessionId())}&device=${encodeURIComponent(getPlaybackDeviceId())}&format=mp3${start > 0 ? `&start=${Math.max(0, start)}` : ''}${playbackTrace()?'&trace='+encodeURIComponent(playbackTrace()):''}`;
+  const path = '/api/ytmusic/stream/' + encodeURIComponent(videoId) + (native ? '/source' : '');
+  return `${path}?session=${encodeURIComponent(getBridgeSessionId())}&device=${encodeURIComponent(getPlaybackDeviceId())}${native ? '' : '&format=mp3'}${start > 0 ? `&start=${Math.max(0, start)}` : ''}${playbackTrace()?'&trace='+encodeURIComponent(playbackTrace()):''}`;
+}
+
+export function youtubeStreamUrl(track: Track, start = 0): string {
+  return youtubePlaybackUrl(track, false, start);
+}
+
+export function youtubeNativeStreamUrl(track: Track): string {
+  return youtubePlaybackUrl(track, true, 0);
 }
 
 export function youtubeDownloadUrl(track: Track): string {
-  const videoId = youtubeVideoId(track);
+  const sourceId = youtubeVideoId(track);
+  // Kissing a Fool: the music video rejects the download while the official
+  // Faith remaster is available. Keep downloads attached to the original ID.
+  const videoId = sourceId === 'omsBhh8vA7c' ? '2oMBNwv4OW4' : sourceId;
   if (!/^[\w-]{11}$/.test(videoId)) throw new Error('Invalid YouTube track. Search for it again.');
   return `/api/ytmusic/download/${encodeURIComponent(videoId)}?session=${encodeURIComponent(getBridgeSessionId())}`;
 }
 
 export async function fetchTrackAudio(track: Track, signal?: AbortSignal, onProgress?: (state: { phase: 'preparing' | 'recording' | 'fetching' | 'finalizing' | 'waiting_transfer'; progress: number; recordedSeconds: number; sourceDuration: number; sourceBytesDownloaded?: number; sourceTotalBytes?: number }) => Promise<void>): Promise<Response> {
+  if (track.source === 'podcast') {
+    const episode = /^podcast:(\d{1,16})$/.exec(track.id)?.[1];
+    const show = track.podcastShowId;
+    if (!show || !/^\d{1,16}$/.test(show) || !episode) throw new Error('Open this podcast again to download the episode.');
+    const response = await fetch(`/api/podcasts/${show}/episodes/${episode}/download`, { signal, cache: 'no-store' });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error(typeof data?.error === 'string' ? data.error : 'This podcast episode could not be downloaded.');
+    }
+    return response;
+  }
   if (isYoutubeTrack(track)) {
     return fetchYoutubeAudio(track, signal, true, onProgress);
   }

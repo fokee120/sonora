@@ -13,7 +13,7 @@ export function SaveAlbumSheet({ album, saved, loadAlbum, onClose, onRemoved }: 
   onClose: () => void;
   onRemoved: () => void;
 }) {
-  const { playlists, tracks, saveAlbumToLibrary, removeAlbumFromLibrary, addTracksToLibrary, addTracksToPlaylist } = useApp();
+  const { editablePlaylists, tracks, saveAlbumToLibrary, removeAlbumFromLibrary, addTracksToLibrary, addTracksToPlaylist } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -66,9 +66,9 @@ export function SaveAlbumSheet({ album, saved, loadAlbum, onClose, onRemoved }: 
         {saved ? <BookmarkCheck size={17} /> : <Plus size={17} />}
         {saved ? 'Remove from Library' : 'Save to Library'}
       </button>
-      {!!playlists.length && <section className="playlist-picker-options-group">
+      {!!editablePlaylists.length && <section className="playlist-picker-options-group">
         <h3 className="collection-count">Add songs to a playlist</h3>
-        {playlists.map(playlist => (
+        {editablePlaylists.map(playlist => (
           <button className="playlist-library-row playlist-picker-choice" key={playlist.id} disabled={busy} onClick={() => void addToPlaylist(playlist.id)}>
             <PlaylistCover playlist={playlist} tracks={tracks} className="playlist-row-art" />
             <span className="truncate">{playlist.title}</span>

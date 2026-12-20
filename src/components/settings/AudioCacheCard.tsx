@@ -4,7 +4,20 @@ import { notify } from '../common/ToastHost.js';
 export function AudioCacheCard() {
  const [stats,setStats]=useState({bytes:0,count:0,gb:2,queued:0,working:0,error:'',failed:0});
  const [limit,setLimit]=useState('2'),[error,setError]=useState(''),[busy,setBusy]=useState(false);
- useEffect(()=>{let active=true;const refresh=()=>void audioCache.stats().then(s=>{if(active)setStats(s);});refresh();void audioCache.stats().then(s=>{if(active)setLimit(String(s.gb));});window.addEventListener('sonora:cache-changed',refresh);return()=>{active=false;window.removeEventListener('sonora:cache-changed',refresh);};},[]);
+ useEffect(() => {
+  let active = true;
+  let savedLimit = 2;
+  const refresh = () => void audioCache.stats().then(next => {
+   if (!active) return;
+   const previousLimit = savedLimit;
+   savedLimit = next.gb;
+   setStats(next);
+   setLimit(draft => draft.trim() && Number(draft) === previousLimit ? String(next.gb) : draft);
+  });
+  refresh();
+  window.addEventListener('sonora:cache-changed', refresh);
+  return () => { active = false; window.removeEventListener('sonora:cache-changed', refresh); };
+ }, []);
  const run=async(action:()=>Promise<unknown>,message:string)=>{setBusy(true);setError('');try{await action();notify(message);}catch(e){setError(e instanceof Error?e.message:'Couldn’t update the cache. Try again.');}finally{setBusy(false);}};
  return <section className="settings-card"><div className="section-heading"><h2>Automatic song cache</h2><span className="cache-badge">{stats.gb===0?'Off':'On'}</span></div><p>Sonora prepares the first 5 seconds of top search matches and up to 15 seconds of other songs on the server. The rest streams when you press Play.</p>
  <div className="cache-stats"><strong>{(stats.bytes/1024**3).toFixed(2)}<small> / {stats.gb} GB</small></strong><span>{stats.count} prepared starts</span></div><div className="storage-meter" aria-hidden="true"><span style={{width:Math.min(100,stats.bytes/Math.max(1,stats.gb*1024**3)*100)+'%'}}/></div>

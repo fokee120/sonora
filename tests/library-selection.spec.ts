@@ -132,3 +132,91 @@ test('scrolling does not select or open playlists, and bulk removal asks for con
   await expect(first).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^Second mix/ })).toHaveCount(0);
 });
+
+test('Spotify Liked Songs uses the playlist grid, stable selection transition and swipe back', async ({ page }) => {
+  await page.evaluate(async () => {
+    const file = '/src/lib/appearance.ts';
+    (await import(file)).updateAppearance({preset:'default',style:'spotify'});
+  });
+  await page.getByRole('button', { name:'Show grid view' }).tap();
+  const liked = page.locator('.playlist-library-list').getByRole('button',{name:'Liked Songs',exact:true});
+  const first = page.getByRole('button', { name:/^First mix/ });
+  await expect(page.locator('#library-view')).toHaveAttribute('data-spotify-grid','true');
+  await expect(first).toHaveCSS('padding-right','0px');
+  await liked.scrollIntoViewIfNeeded();
+  const before = await first.boundingBox();
+  await holdCollection(page, liked);
+  const after = await first.boundingBox();
+  expect(after?.y).toBeCloseTo(before!.y, 1);
+  expect(after?.width).toBeCloseTo(before!.width, 1);
+  const actions = page.getByRole('group',{name:'Selection actions'});
+  await expect(actions.getByRole('button',{name:'Remove playlist',exact:true})).toBeDisabled();
+  await first.tap();
+  await expect(actions.getByRole('button',{name:'Merge',exact:true})).toBeEnabled();
+  await actions.getByRole('button',{name:'Cancel selection'}).tap();
+  await liked.tap();
+  await expect(page.locator('main[data-route-view="playlist"]')).toContainText('Liked Songs');
+  const client = await page.context().newCDPSession(page);
+  try {
+    await client.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:12,y:310}]});
+    await client.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:90,y:311}]});
+    await client.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:224,y:311}]});
+    await client.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  } finally { await client.detach(); }
+  await expect(page.locator('#main-content-scroll')).toHaveAttribute('data-route-view','library');
+  await expect(liked).toBeVisible();
+});
+
+test('playlist grid changes real card geometry across themes and retains the saved layout', async ({ page }) => {
+  const library = page.locator('#library-view');
+  const art = library.locator('[data-playlist-id="first-mix"] .playlist-row-art');
+  await page.evaluate(() => localStorage.setItem('sonora:spotify-library-layout', 'grid'));
+  await page.reload();
+  await goToLibrary(page);
+  await expect(library.getByLabel('Show list view')).toBeVisible();
+  for (const style of ['classic', 'retro', 'aero', 'comics', 'gotham', 'pink', 'notebook', 'spotify']) {
+    await page.evaluate(async style => {
+      const path = '/src/lib/appearance.ts';
+      (await import(path)).updateAppearance({ preset: 'default', style });
+    }, style);
+    await expect(page.locator('html')).toHaveAttribute('data-style', style);
+    for (const width of [360, 1280]) {
+      await page.setViewportSize({ width, height: 874 });
+      await expect.poll(async () => (await art.boundingBox())?.width, { message: style + ' at ' + width }).toBeGreaterThan(100);
+      const box = (await art.boundingBox())!;
+      expect(box.width).toBeCloseTo(box.height, 0);
+      for (const selector of ['.playlist-library-list', '.library-toolbar']) {
+        const overflow = await library.locator(selector).evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          return Math.max(el.scrollWidth - el.clientWidth, rect.right - innerWidth, -rect.left);
+        });
+        expect(overflow, style + ' ' + selector + ' at ' + width).toBeLessThanOrEqual(1);
+      }
+      await library.getByLabel('Show list view').click();
+      await expect(art).toHaveCSS('width', '60px');
+      await library.getByLabel('Show grid view').click();
+    }
+  }
+  await library.getByLabel('Show list view').click();
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Desktop navigation' }).getByRole('button', { name: /Library/ }).click();
+  await expect(library.getByLabel('Show grid view')).toBeVisible();
+});
+
+test('Delete stays in playlist actions and remains unavailable on Liked Songs after a theme change', async ({ page }) => {
+  await page.locator('[data-playlist-id="first-mix"] .playlist-library-open').tap();
+  const toolbar = page.getByRole('group', { name: 'Playlist actions' });
+  await expect(toolbar.getByLabel('Delete playlist')).toBeVisible();
+  await expect(page.locator('.playlist-detail-playback button')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Back', exact: true }).tap();
+  const setStyle = (style: string) => page.evaluate(async style => {
+    const path = '/src/lib/appearance.ts';
+    (await import(path)).updateAppearance({preset:'default',style});
+  }, style);
+  await setStyle('spotify');
+  await page.locator('.playlist-library-list').getByRole('button', {name:'Liked Songs',exact:true}).tap();
+  await expect(page.locator('#playlist-detail-view')).toBeVisible();
+  await setStyle('retro');
+  await expect(toolbar).toBeVisible();
+  await expect(toolbar.getByLabel('Delete playlist')).toHaveCount(0);
+});

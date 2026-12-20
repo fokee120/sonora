@@ -1,6 +1,13 @@
-import visualRoutes from './src/server/visualRoutes.js';
+import aiChat from './src/server/aiChat.js';
+import irisBridge from './src/server/irisBridge.js';
+import { ensureManagedFunnel } from './src/server/managedFunnel.js';
+import { createSongShare, publicSongShareOrigin } from './src/server/songShare.js';
+import appleCatalog from './src/server/appleCatalog.js';
+import visualRoutes, { visualMediaSession } from './src/server/visualRoutes.js';
 import {playbackRooms} from './src/server/accounts/PlaybackRooms.js';
+import {listenTogetherRouter} from './src/server/accounts/listenTogether.js';
 import {playbackRouter} from './src/server/accounts/playbackRoutes.js';
+import { studioPublishingRouter } from './src/server/accounts/studioPublishing.js';
 import {VisitorAccess} from './src/server/admin/VisitorAccess.js';
 import lyricsRoutes from './src/server/lyricsRoutes.js';
 import express from 'express';
@@ -17,40 +24,50 @@ dotenv.config();
 const PORT = Number(process.env.PORT || 3000);
 const app = express();
 const visitorAccess = new VisitorAccess();
+const songShare = createSongShare();
 app.use('/api/presence',express.json({limit:'1kb'}));
 // Record only failed or slow iOS starts. Capture requests rejected by account
 // middleware too, and omit song IDs, cookies, session IDs, and signed URLs.
 let audioStartupReports = 0;
+let nativeAudioReports = 0;
 app.use((req, res, next) => {
   if (!req.path.startsWith('/api/ytmusic/stream/') || !/iPhone|iPad|iPod|Macintosh.*Mobile/.test(req.get('User-Agent') || '')) return next();
   const startedAt = Date.now();
+  const nativeMedia = req.path.endsWith('/source');
   let firstByteMs: number | undefined;
   res.locals.audioStarted = () => { firstByteMs ??= Date.now() - startedAt; };
   res.once('close', () => {
     const elapsedMs = Date.now() - startedAt;
-    if (audioStartupReports >= 120 || (res.statusCode < 400 && (firstByteMs ?? elapsedMs) < 2500)) return;
+    if (nativeMedia ? nativeAudioReports >= 240
+      : audioStartupReports >= 120 || (res.statusCode < 400 && (firstByteMs ?? elapsedMs) < 2500)) return;
+    if (nativeMedia) nativeAudioReports++;
+    else audioStartupReports++;
     const trace = typeof req.query.trace === 'string' && /^[a-z0-9]{1,48}$/i.test(req.query.trace) ? req.query.trace : undefined;
     const range = req.get('Range');
-    audioStartupReports++;
-    console.log('[playback startup]', JSON.stringify({
+    console.log(nativeMedia ? '[playback range]' : '[playback startup]', JSON.stringify({
       time: new Date().toISOString(), trace, side: 'server',
-      delivery: res.getHeader('Accept-Ranges') === 'bytes' ? 'mp3-ranged' : 'mp3',
+      delivery: nativeMedia ? 'native' : res.getHeader('Accept-Ranges') === 'bytes' ? 'mp3-ranged' : 'mp3',
       range: range && /^bytes=\d{0,12}-\d{0,12}$/.test(range) ? range : undefined,
       status: res.headersSent ? res.statusCode : undefined, firstByteMs, elapsedMs, completed: res.writableFinished,
+      ...(nativeMedia ? {
+        contentRange: res.getHeader('Content-Range'), failure: res.locals.audioFailure, upstreamStatus: res.locals.upstreamAudioStatus,
+      } : {}),
     }));
   });
   next();
 });
+app.use(songShare.links);
+app.use(visualMediaSession);
 app.use(requireAccount);
 app.use((req, res, next) => {
   if (!req.path.startsWith('/api/ytmusic/stream/')) return next();
   const account = res.locals.account as ReturnType<typeof authenticatedAccount>;
   if (!account) return res.sendStatus(401);
   const permitted = (current: ReturnType<typeof authenticatedAccount>) => {
-    if (!current || current.uid !== account.uid) return false;
+    if (!current || current.uid !== account.uid || current.access !== 'approved') return false;
     if (!current.sharedPlayback) return true;
     const room = playbackRooms.room(account.uid);
-    return room.owner === req.query.device && !room.transfer;
+    return room.owner === req.query.device;
   };
   if (!permitted(account)) return res.status(409).json({ error: 'playback_on_another_device' });
   const timer = setInterval(() => { if (!permitted(authenticatedAccount(req))) res.destroy(); }, 1000);
@@ -65,9 +82,15 @@ adminApp.listen(Number(process.env.SONORA_ADMIN_PORT || PORT + 2), '127.0.0.1');
 
 app.use('/api/account',googleLibrary);
 app.use('/api/playback',playbackRouter);
+app.use('/api/listen-together',listenTogetherRouter);
+app.use('/api/theme-studio', express.json({limit:'512kb'}), studioPublishingRouter());
 app.use(express.json());
 app.use(lyricsRoutes);
 app.use(visualRoutes);
+app.use(appleCatalog);
+app.use(aiChat);
+app.use(irisBridge);
+app.use(songShare.prepare);
 
 // Temporary bounded diagnostic output for iOS PWA controls. Accept only known,
 // non-personal fields; keep at most 100 entries per server run.
@@ -113,7 +136,9 @@ app.get('/api/native-resume-check', (_req, res) => {
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
+    nativeAudio: 'indexed-mp3-validated',
     audioCacheGeneration,
+    publicSongShareOrigin: publicSongShareOrigin(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -163,6 +188,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     if (process.env.NODE_ENV === 'production') void warmPlaybackWorker();
+    void ensureManagedFunnel(PORT);
     console.log(`Music Player server listening at http://0.0.0.0:${PORT}`);
   });
 }

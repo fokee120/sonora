@@ -1,0 +1,100 @@
+/* Shared surfaces and accents keep Artist discovery in the active theme. */
+.artist-discovery { display:grid; gap:clamp(24px,5vw,36px); min-width:0; }
+.artist-discovery .section-heading h2 { min-width:0; }
+.artist-view-all { flex:none; min-height:44px; }
+.artist-rail {
+  display:grid;
+  grid-auto-flow:column;
+  grid-auto-columns:clamp(91px,20vw,132px);
+  align-items:start;
+  gap:12px;
+  overflow-x:auto;
+  overscroll-behavior-inline:contain;
+  scroll-snap-type:x proximity;
+  padding:5px 4px 10px;
+  scrollbar-width:thin;
+}
+.artist-portrait {
+  display:grid;
+  justify-items:center;
+  gap:10px;
+  width:100%;
+  min-width:0;
+  padding:4px;
+  text-align:center;
+  scroll-snap-align:start;
+  color:var(--text-primary);
+}
+.artist-portrait-image {
+  display:grid;
+  place-items:center;
+  width:100%;
+  max-width:112px;
+  aspect-ratio:1;
+  border-radius:50%;
+  overflow:hidden;
+  background:var(--surface-raised);
+  border:1px solid var(--border);
+  color:var(--accent-readable);
+}
+.artist-portrait-image img { width:100%;height:100%;object-fit:cover; }
+.artist-portrait strong {
+  max-width:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  font-size:13px;
+  font-weight:650;
+}
+.artist-portrait:hover .artist-portrait-image { border-color:var(--accent-readable); }
+.artist-album-shelf .artist-rail { display:block; }
+.artist-album-shelf .catalog-grid {
+  display:grid;
+  grid-auto-flow:column;
+  grid-auto-columns:clamp(130px,31vw,180px);
+  grid-template-columns:none;
+  gap:12px;
+}
+.artist-album-shelf .catalog-card { scroll-snap-align:start; }
+.artist-discovery-empty {
+  display:flex;
+  align-items:center;
+  gap:14px;
+  border:1px solid var(--border);
+  background:var(--surface-raised);
+  border-radius:var(--radius-lg,14px);
+  padding:16px;
+}
+.artist-discovery-empty h3 { font-weight:700; color:var(--text-primary); }
+.artist-discovery-empty p,.artist-discovery-note { color:var(--text-dim); font-size:13px; line-height:1.5; }
+.artist-discovery-icon {
+  display:grid;
+  place-items:center;
+  flex:none;
+  width:44px;
+  height:44px;
+  color:var(--accent-readable);
+}
+.artist-discovery-empty .action-button { margin-inline-start:auto; flex:none; }
+.artist-following-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(132px,45%),1fr)); gap:14px; }
+.artist-following-entry {
+  display:grid;
+  justify-items:center;
+  gap:10px;
+  padding:14px 8px;
+  border:1px solid var(--border);
+  border-radius:var(--radius-md,12px);
+  background:var(--surface);
+}
+.artist-following-search { width:min(100%,420px); padding-inline:16px; }
+.artist-profile-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.artist-follow-button[aria-pressed=true] { color:var(--accent-readable); border-color:var(--accent-readable); }
+:root:is([data-style=gotham],[data-style=retro]) .artist-portrait-image,
+:root:is([data-style=gotham],[data-style=retro]) :is(.artist-discovery-empty,.artist-following-entry) { border-radius:2px; }
+:root[data-style=gotham] :is(.artist-discovery-empty,.artist-following-entry) { background:var(--night-panel); border-color:var(--gotham-line); }
+:root[data-style=aero] :is(.artist-discovery-empty,.artist-following-entry) { background:var(--aero-glass,var(--surface-raised)); }
+@media(max-width:600px){
+  .artist-discovery-empty { display:grid; grid-template-columns:auto minmax(0,1fr); }
+  .artist-discovery-empty .action-button { grid-column:2; justify-self:start; margin:0; }
+}
+

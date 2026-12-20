@@ -52,27 +52,44 @@ export async function renderMoodCard(input:MoodCardInput):Promise<{blob:Blob;wid
  if(lines.join('').length>2400)throw Error('These lines are too long for one card. Select fewer lines.');
  const style=a.style||'classic',font=style==='notebook'?'"Sonora Hand"':style==='retro'?'"Sonora Pixel"':style==='gotham'?'Georgia':'Arial';
  if(style==='notebook'||style==='retro')await document.fonts.load('700 84px '+font);
- const illustrationUrl=style==='aero'?'/themes/aero/shoreline.svg'
+ const illustrationUrl=style==='gotham'?'/themes/gotham/club.webp'
+  :style==='aero'?'/themes/aero/shoreline.svg'
   :style==='comics'?comicHero(a.comicHeroId).art
   :style==='pink'?'/mood-overlays/pink-v3.webp':null;
- const [cover,illustration,retroSprites,gothamSprites]=await Promise.all([
+ const [cover,illustration,retroSprites]=await Promise.all([
   coverImage(input),illustrationUrl?overlayImage(illustrationUrl):Promise.resolve(null),
   style==='retro'?loadRetroSprites():Promise.resolve(null),
-  style==='gotham'?loadGothamSprites():Promise.resolve(null),
  ]);
  const canvas=document.createElement('canvas'),c=canvas.getContext('2d');if(!c)throw Error('Image creation is unavailable.');
  const compact=lines.length<=2,landscape=!compact&&input.aspect==='landscape';
+ const illustratedGotham=style==='gotham'&&!!illustration;
  let W=landscape?1440:1080;
  if(landscape){c.font='600 '+Math.round(60-lines.length*1.4)+'px '+font;W=Math.max(960,Math.min(1440,Math.ceil(Math.max(...lines.map(line=>c.measureText(line).width))+284)));}
- const inset=compact?112:128,headerY=compact?84:104,coverSize=compact?154:landscape?182:190,copyX=inset+coverSize+28,copyWidth=W-inset-copyX;
- const titleSize=compact?68:landscape?80:84,artistSize=compact?54:landscape?64:70,titleStep=Math.ceil(titleSize*1.15),artistStep=Math.ceil(artistSize*1.2);
- c.font='800 '+titleSize+'px '+font;const titleRows=metadataRows(c,title,copyWidth);
- c.font='700 '+artistSize+'px '+font;const artistRows=metadataRows(c,artist,copyWidth);
- const titleHeight=titleRows.length*titleStep,headerBottom=headerY+Math.max(coverSize,titleHeight+8+artistRows.length*artistStep);
+ const inset=illustratedGotham?108:compact?112:128;
+ const headerY=illustratedGotham?(compact?252:landscape?230:354):(compact?84:104);
+ const coverSize=illustratedGotham?(compact?138:166):compact?154:landscape?182:190;
+ const copyX=inset+coverSize+(illustratedGotham?36:28),copyWidth=W-inset-copyX;
+ const titleSize=style==='gotham'?Math.min(compact?52:64,Math.round(copyWidth*.096)):compact?68:landscape?80:84;
+ const artistSize=illustratedGotham?(compact?31:36):style==='gotham'?42:compact?54:landscape?64:70;
+ const titleStep=Math.ceil(titleSize*(illustratedGotham?1.08:1.15)),artistStep=Math.ceil(artistSize*1.2);
+ const titleFont='800 '+titleSize+'px '+font;
+ const artistFont=(illustratedGotham?'500 '+artistSize+'px Arial':'700 '+artistSize+'px '+font);
+ c.font=titleFont;
+ const titleRows=metadataRows(c,title,copyWidth);
+ c.font=artistFont;
+ const artistRows=artist.trim()?metadataRows(c,artist,copyWidth):[];
+ const titleHeight=titleRows.length*titleStep;
+ const creditsHeight=titleHeight+(artistRows.length?8+artistRows.length*artistStep:0);
+ const headerHeight=Math.max(coverSize,creditsHeight);
+ const headerBottom=headerY+headerHeight;
+ const coverY=illustratedGotham?headerY+(headerHeight-coverSize)/2:headerY;
+ const creditsY=illustratedGotham?headerY+(headerHeight-creditsHeight)/2:headerY-4;
  let size=compact?(style==='notebook'?46:44):landscape?Math.round(60-lines.length*1.4):Math.round(69-lines.length*.6);
- const textWidth=W-inset*2-28,leading=style==='notebook'?1.35:1.28;
- const measure=()=>{c.font='600 '+size+'px '+font;const rows=lines.map(text=>wrap(c,text,textWidth)),step=Math.ceil(size*leading),gap=Math.round(size*.34);return {rows,step,gap,height:rows.reduce((n,r)=>n+r.length*step,0)+(lines.length-1)*gap};};
- const topGap=compact?34:48,bottomGap=compact?30:44,footerHeight=compact?126:landscape?210:228,maxHeight=compact?1800:landscape?1300:2400;
+ const lyricInset=illustratedGotham?inset+30:inset;
+ const textWidth=W-lyricInset-inset-28,leading=illustratedGotham?1.21:style==='notebook'?1.35:1.28;
+ const lyricFont=()=>illustratedGotham?'italic 400 '+size+'px '+font:'600 '+size+'px '+font;
+ const measure=()=>{c.font=lyricFont();const rows=lines.map(text=>wrap(c,text,textWidth)),step=Math.ceil(size*leading),gap=Math.round(size*.34);return {rows,step,gap,height:rows.reduce((n,r)=>n+r.length*step,0)+(lines.length-1)*gap};};
+ const topGap=illustratedGotham?76:compact?34:48,bottomGap=illustratedGotham?44:compact?30:44,footerHeight=illustratedGotham?111:compact?126:landscape?210:228,maxHeight=compact?1800:landscape?1300:2400;
  let text=measure();
  while(size>26&&headerBottom+topGap+text.height+bottomGap+footerHeight>maxHeight){size--;text=measure();}
  if(headerBottom+topGap+text.height+bottomGap+footerHeight>maxHeight)throw Error('These lines need more room. Select fewer lines.');
@@ -138,6 +155,14 @@ export async function renderMoodCard(input:MoodCardInput):Promise<{blob:Blob;wid
   
   for(let y=84;y<H-83;y+=6){c.fillStyle=mix(bg,ink,.018);c.fillRect(81,y,W-162,1);}
   
+ }else if(illustratedGotham){
+  c.fillStyle=mix(bg,'#080710',.57);
+  c.fillRect(0,0,W,H);
+  c.strokeStyle=edge;
+  c.lineWidth=2;
+  c.strokeRect(38,38,W-76,H-76);
+  c.strokeStyle=mix(bg,accent,.24);
+  c.strokeRect(49,49,W-98,H-98);
  }else if(style==='gotham'){
   // Deco architecture and a jazz-night scene extend behind, rather than enclosing, the quote.
   for(let i=0;i<130;i++){const x=(i*157+23)%W,y=(i*97)%H;line(c,x,y,x-13,y+35,mix(bg,'#86a3c7',.14),1);}
@@ -162,37 +187,64 @@ export async function renderMoodCard(input:MoodCardInput):Promise<{blob:Blob;wid
  // A few low-contrast specks give backgrounds print texture without raster noise cost.
  c.fillStyle=mix(bg,ink,.045);for(let i=0;i<Math.round(W*H/600);i++)c.fillRect((i*179)%W,(i*97)%H,1,1);
  if(retroSprites)drawRetroSprites(c,retroSprites,{width:W,height:H,quoteTop,quoteBottom,compact});
- if(gothamSprites)drawGothamSprites(c,gothamSprites,{width:W,height:H,quoteTop,quoteBottom,compact},accent);
+ if(style==='gotham'&&!illustration)drawGothamSprites(c,await loadGothamSprites(),{width:W,height:H,quoteTop,quoteBottom,compact},accent);
  // The hero overlay may cross the frame, but reserves the song and quote as the focal point.
- if(illustration&&!['classic','notebook','comics','aero'].includes(style)){
-  const artSize=compact?150:style==='gotham'?350:style==='pink'?260:300,x=style==='pink'?80:60,y=H-artSize-52;
+ if(illustratedGotham && illustration){
+  // The stage and credits share one frame. Only shade the area behind the credits.
+  const x=50,y=50,w=W-x*2,h=headerBottom-y+28;
+  const scale=Math.max(w/illustration.naturalWidth,h/illustration.naturalHeight);
+  const sw=w/scale,sh=h/scale;
+  c.drawImage(illustration,(illustration.naturalWidth-sw)/2,(illustration.naturalHeight-sh)*.46,sw,sh,x,y,w,h);
+  const shade=c.createLinearGradient(0,y,0,y+h);
+  shade.addColorStop(0,'#08050c00');
+  shade.addColorStop(Math.max(0,(headerY-y-75)/h),'#09061144');
+  shade.addColorStop((headerY-y)/h,'#090611cf');
+  shade.addColorStop(1,'#090611fa');
+  c.fillStyle=shade;c.fillRect(x,y,w,h);
+  line(c,x,y+h,W-x,y+h,edge,2);
+  line(c,inset,quoteTop+5,inset,quoteBottom-3,edge,3);
+ }else if(illustration&&!['classic','notebook','comics','aero'].includes(style)){
+  const artSize=compact?150:style==='pink'?260:300,x=style==='pink'?80:60,y=H-artSize-52;
   c.save();if(style==='retro')c.imageSmoothingEnabled=false;c.drawImage(illustration,x,y,artSize,artSize);c.restore();
  }
  // A framed album cover and larger, heavier song identity stay anchored at the top left.
  const radius=style==='retro'?0:style==='gotham'?2:8;
- box(c,inset-6,headerY-6,coverSize+12,coverSize+12,paper,radius,edge,2);
- c.save();c.beginPath();c.roundRect(inset,headerY,coverSize,coverSize,radius);c.clip();
- if(cover){const crop=Math.min(cover.naturalWidth,cover.naturalHeight);c.drawImage(cover,(cover.naturalWidth-crop)/2,(cover.naturalHeight-crop)/2,crop,crop,inset,headerY,coverSize,coverSize);}
- else{box(c,inset,headerY,coverSize,coverSize,soft);circle(c,inset+coverSize/2,headerY+coverSize/2,coverSize*.36,mix(bg,ink,.13));circle(c,inset+coverSize/2,headerY+coverSize/2,coverSize*.13,accent);circle(c,inset+coverSize/2,headerY+coverSize/2,4,bg);}
+ box(c,inset-6,coverY-6,coverSize+12,coverSize+12,paper,radius,edge,2);
+ c.save();c.beginPath();c.roundRect(inset,coverY,coverSize,coverSize,radius);c.clip();
+ if(cover){const crop=Math.min(cover.naturalWidth,cover.naturalHeight);c.drawImage(cover,(cover.naturalWidth-crop)/2,(cover.naturalHeight-crop)/2,crop,crop,inset,coverY,coverSize,coverSize);}
+ else{box(c,inset,coverY,coverSize,coverSize,soft);circle(c,inset+coverSize/2,coverY+coverSize/2,coverSize*.36,mix(bg,ink,.13));circle(c,inset+coverSize/2,coverY+coverSize/2,coverSize*.13,accent);circle(c,inset+coverSize/2,coverY+coverSize/2,4,bg);}
  c.restore();
  if(style==='notebook'){tape(c,inset+coverSize/2,headerY-4,100,mix(bg,accent,.4),-.12);}
  if(style==='pink'){bow(c,inset+coverSize-7,headerY+coverSize-9,28,accent,ink);}
- c.textBaseline='top';c.textAlign='left';c.fillStyle=ink;c.font='800 '+titleSize+'px '+font;
- titleRows.forEach((row,i)=>{c.direction=/[\u0590-\u08ff]/u.test(row)?'rtl':'ltr';c.fillText(row,copyX,headerY-4+i*titleStep);});
- c.fillStyle=textAccent;c.font='700 '+artistSize+'px '+font;
- artistRows.forEach((row,i)=>{c.direction=/[\u0590-\u08ff]/u.test(row)?'rtl':'ltr';c.fillText(row,copyX,headerY+titleHeight+4+i*artistStep);});
- if(style==='gotham'){diamond(c,W/2,headerBottom+22,7,accent);line(c,inset,headerBottom+22,W/2-25,headerBottom+22,edge);line(c,W/2+25,headerBottom+22,W-inset,headerBottom+22,edge);}
- else{line(c,inset,headerBottom+18,W-inset,headerBottom+18,mix(bg,accent,.25));}
+ const stage=illustratedGotham;
+ c.textBaseline='top';c.textAlign='left';c.fillStyle=stage?'#fff6e6':ink;c.font=titleFont;
+ titleRows.forEach((row,i)=>{c.direction=/[\u0590-\u08ff]/u.test(row)?'rtl':'ltr';c.fillText(row,copyX,creditsY+i*titleStep);});
+ c.fillStyle=stage?'#f4c783':textAccent;c.font=artistFont;
+ artistRows.forEach((row,i)=>{c.direction=/[\u0590-\u08ff]/u.test(row)?'rtl':'ltr';c.fillText(row,copyX,creditsY+titleHeight+8+i*artistStep);});
+ if(style==='gotham'&&!stage){diamond(c,W/2,headerBottom+22,7,accent);line(c,inset,headerBottom+22,W/2-25,headerBottom+22,edge);line(c,W/2+25,headerBottom+22,W-inset,headerBottom+22,edge);}
+ else if(!stage){line(c,inset,headerBottom+18,W-inset,headerBottom+18,mix(bg,accent,.25));}
  // Text begins and ends on measured content boundaries, without vertical centering slack.
- let y=quoteTop;c.textAlign='center';c.font='600 '+size+'px '+font;c.fillStyle=ink;
- for(const group of text.rows){for(const row of group){c.direction=/[\u0590-\u08ff]/u.test(row)?'rtl':'ltr';c.fillText(row,W/2,y);y+=text.step;}y+=text.gap;}
+ let y=quoteTop;
+ c.font=lyricFont();
+ c.fillStyle=stage?'#fff6e7':ink;
+ for(const group of text.rows){
+  for(const row of group){
+   const rtl=/[\u0590-\u08ff]/u.test(row);
+   c.direction=rtl?'rtl':'ltr';
+   c.textAlign=stage?(rtl?'right':'left'):'center';
+   c.fillText(row,stage?(rtl?W-lyricInset:lyricInset):W/2,y);
+   y+=text.step;
+  }
+  y+=text.gap;
+ }
  // Brand placement shares the inner frame inset in every theme. It is never at the canvas edge.
  c.direction='ltr';c.textAlign='right';c.textBaseline='alphabetic';c.fillStyle=textAccent;c.font='700 '+(style==='retro'?26:25)+'px '+(style==='retro'?font:'Arial');
- const brandX=W-inset-10,brandY=H-108,brandLeft=brandX-c.measureText('SONORA').width;c.fillText('SONORA',brandX,brandY);
+ const brandX=W-inset-10,brandY=stage?H-94:H-108,brandLeft=brandX-c.measureText('SONORA').width;c.fillText('SONORA',brandX,brandY);
  if(style==='retro'){const barsLeft=brandLeft-34-137;for(let i=0;i<9;i++){const h=14+((i*13)%32),x=barsLeft+i*16;c.fillStyle=i%3?accent:secondary;c.fillRect(x,brandY-h,9,h);}}
  if(style==='notebook'){line(c,brandX-100,brandY+6,brandX,brandY+3,textAccent,2);}
  // Decorative footers stay within their own measured region, independent of card height.
- if(style==='gotham'){line(c,W-370,H-138,W-140,H-138,edge);diamond(c,W-384,H-138,6,accent);}
+ if(stage){line(c,inset,brandY-9,brandX-145,brandY-9,edge);diamond(c,inset,brandY-9,7,accent);}
+ else if(style==='gotham'){line(c,W-370,H-138,W-140,H-138,edge);diamond(c,W-384,H-138,6,accent);}
  if(style==='pink'){for(let i=0;i<3;i++)heart(c,W-inset-180-i*28,H-108,13,mix(bg,accent,.5));}
  const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('Couldn’t create the image. Please try again.')),'image/png'));
  return {blob,width:W,height:H};

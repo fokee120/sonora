@@ -8,3 +8,49 @@ test('cache-only songs are unavailable and losing the server skips a currently s
 test('offline mode is detected on opening without a manual reconnect check',async({page})=>{await setup(page);await page.route('**/api/health?*',r=>r.fulfill({status:503,json:{error:'down'}}));await page.reload();await expect(page.locator('#offline-indicator-banner')).toBeVisible();expect(await page.evaluate(()=>navigator.onLine)).toBe(true);await expect(page.locator('#offline-indicator-banner')).toContainText('2 downloaded');});
 test('an HTML fallback cannot masquerade as a healthy server',async({page})=>{await setup(page);await page.route('**/api/health?*',r=>r.fulfill({contentType:'text/html',body:'<html>Cached app shell</html>'}));await page.evaluate(async()=>{const p='/src/lib/serverConnection.ts';await(await import(p)).checkServerConnection();});await expect(page.locator('#offline-indicator-banner')).toBeVisible();});
 test('device offline mode also preserves downloaded playback',async({page,context})=>{await setup(page);await page.getByRole('navigation').getByRole('button',{name:'Library',exact:true}).click();await page.getByRole('tab',{name:'Songs',exact:true}).click();await page.getByRole('group',{name:'Offline song 0 by Fixture',exact:true}).locator('.song-row-copy>div>p').click();await context.setOffline(true);await expect(page.locator('#offline-indicator-banner')).toBeVisible();await expect.poll(()=>page.evaluate(async()=>{const p='/src/lib/audio/PlayerEngine.ts';return(await import(p)).playerEngine.getState().isPlaying;})).toBe(true);await expect(page.getByRole('group',{name:'Offline song 1 by Fixture',exact:true})).toHaveAttribute('aria-disabled','true');});
+
+test('an offline reopen restores the saved song after download records initialize', async ({ page, baseURL }) => {
+  const harness = new URL('/resume-storage-test', baseURL).href;
+  await page.route(harness, async route => {
+    const shell = await route.fetch({ url: new URL('/', baseURL).href });
+    const body = (await shell.text()).replace('<script type="module" src="/src/main.tsx"></script>', '');
+    await route.fulfill({ response: shell, body });
+  });
+  await page.addInitScript(() => Object.defineProperty(navigator, 'onLine', { value: false }));
+  await page.goto(harness);
+  const track = tracks[3];
+  await page.evaluate(async track => {
+    const path = '/src/lib/db.ts';
+    const { dbService } = await import(path);
+    await dbService.saveTracks([track]);
+    await dbService.saveDownloadState({
+      trackId: track.id, status: 'completed', progress: 100, bytesDownloaded: 120, totalBytes: 120,
+    });
+    await dbService.setSetting('player_track', track);
+    await dbService.setSetting('player_queue', [{ track, queueId: 'saved-queue-item' }]);
+    await dbService.setSetting('player_queue_cursor', 'saved-queue-item');
+    await dbService.setSetting('player_position', { trackId: track.id, position: 48 });
+    const load = dbService.getAllDownloads.bind(dbService);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    dbService.getAllDownloads = async () => { await held; return load(); };
+    const getSetting = dbService.getSetting.bind(dbService);
+    let reachedResume!: () => void;
+    const readResume = new Promise<void>(resolve => { reachedResume = resolve; });
+    dbService.getSetting = async (...args: [string, unknown]) => {
+      const value = await getSetting(...args);
+      if (args[0] === 'player_position') reachedResume();
+      return value;
+    };
+    const player = '/src/lib/audio/PlayerEngine.ts';
+    await import(player);
+    await readResume;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    release();
+  }, track);
+  await expect.poll(() => page.evaluate(async () => {
+    const path = '/src/lib/audio/PlayerEngine.ts';
+    const state = (await import(path)).playerEngine.getState();
+    return { trackId: state.currentTrack?.id, position: state.currentTime, playing: state.isPlaying };
+  })).toEqual({ trackId: track.id, position: 48, playing: false });
+});

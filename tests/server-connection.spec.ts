@@ -2,6 +2,7 @@ import {test,expect} from '@playwright/test';
 test.use({serviceWorkers:'block'});
 test.beforeEach(async({page})=>{await page.route('**/connection-fixture',r=>r.fulfill({contentType:'text/html',body:'<html></html>'}));await page.goto('/connection-fixture');});
 test('transient health failure is confirmed before disabling playback',async({page})=>{
+ await page.evaluate(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
  let requests=0;await page.route('**/api/health?*',r=>{requests++;return requests===1?r.abort('connectionreset'):r.fulfill({json:{status:'ok'}});});
  const result=await page.evaluate(async()=>{const path='/src/lib/serverConnection.ts',m=await import(path);let offline=false;m.subscribeConnection(()=>{if(!m.isServerOnline())offline=true;});return {online:await m.checkServerConnection(),offline};});
  expect(result).toEqual({online:true,offline:false});expect(requests).toBe(2);

@@ -2,13 +2,18 @@ import { ComicScene } from '../common/ComicScene.js';
 import { COMIC_HEROES, comicHero } from '../../lib/comicHeroes.js';
 import {cropImage} from '../common/PhotoCropper.js';
 import React, { useState } from 'react';
-import { Check, ImagePlus, RotateCcw, X } from 'lucide-react';
+import { Check, ImagePlus, Paintbrush2, RotateCcw, X } from 'lucide-react';
 import { VISUAL_THEMES, PALETTES, useAppearance, chooseTheme, chooseComicHero, choosePalette, setPinkMode, getThemeColors, updateAppearance, setBackgroundPhoto, removeBackgroundPhoto } from '../../lib/appearance.js';
 import { notify } from '../common/ToastHost.js';
+import { getAppliedStudioTheme, getPublishedStudioTheme } from '../../lib/themeStudio.js';
 export function AppearanceCard(){
  const appearance=useAppearance(),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const change=(fn:()=>void)=>{try{fn();setError('');}catch{setError('Couldn’t save your appearance. Check available device storage.');}};
- return <section className="settings-card appearance-card"><div className="section-heading"><div><h2>Appearance</h2><p>Change the whole mood. Make the details your own.</p></div><button className="player-icon" title="Reset colors" aria-label="Reset colors" onClick={()=>change(()=>choosePalette('default'))}><RotateCcw size={17}/></button></div>
+ const localDesign=getAppliedStudioTheme();
+ const publishedDesign=getPublishedStudioTheme(appearance.style);
+ const studioDesign=localDesign??publishedDesign;
+ return <section className="settings-card appearance-card"><div className="section-heading"><div><h2>Themes and colors</h2>{studioDesign&&<p>{studioDesign.name}{localDesign?'':' · Published theme edits'}</p>}</div><button className="player-icon" title="Reset colors" aria-label="Reset colors" onClick={()=>change(()=>choosePalette('default'))}><RotateCcw size={17}/></button></div>
+ <a className="action-button theme-studio-link" href="/theme-studio" target="_top"><Paintbrush2 size={17}/>Open Theme Studio</a>
  <div className="theme-studio" aria-label="Visual themes">{VISUAL_THEMES.map(theme=><button key={theme.id} aria-label={theme.name+' theme'} aria-pressed={appearance.style===theme.id} className={'theme-design theme-design-'+theme.id} onClick={()=>change(()=>chooseTheme(theme.id))}>
  <span className="theme-design-scene" aria-hidden="true"><span className="theme-sample-label">sonora</span>{theme.id!=='comics'&&<><span className="theme-sample-track"><i/><span><b>A song for today</b><small>Your own little world</small></span><em>▶</em></span><span className="theme-sample-bars"><i/><i/><i/><i/><i/><i/><i/></span></>}</span><span className="theme-design-caption"><span><strong>{theme.name}</strong><small>{theme.description}</small></span>{appearance.style===theme.id&&<Check size={19}/>}</span></button>)}</div>
  {appearance.style==='pink'&&<div className="pink-mode-control"><div><strong>Pink Energy</strong><span>{appearance.pinkMode==='dark'?'Midnight pink':'Strawberry milk'}</span></div><label><span>Dark</span><button type="button" role="switch" aria-label="Pink Energy dark mode" aria-checked={appearance.pinkMode==='dark'} className="pink-mode-switch" onClick={()=>change(()=>setPinkMode(appearance.pinkMode==='dark'?'light':'dark'))}><i/></button><span>Light</span></label></div>}

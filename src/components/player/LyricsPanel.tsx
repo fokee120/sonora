@@ -1,3 +1,4 @@
+import {GothamScene} from '../common/Gotham.js';
 import {activeLyricIndex} from '../../lib/activeLyric.js';
 import React,{useEffect,useRef,useState} from 'react';
 import {ArrowLeft,Check,ImagePlus,Loader2,Share2,X} from 'lucide-react';
@@ -6,7 +7,7 @@ import {useAppearance} from '../../lib/appearance.js';
 import {renderMoodCard,type MoodCardAspect} from '../../lib/mood/renderMoodCard.js';
 import type {SongLyrics} from '../../lib/lyrics.js';
 export function LyricsPanel({lyrics,title,artist='',artworkUrl,trackId,onClose}:{key?:string;lyrics:SongLyrics;title:string;artist?:string;artworkUrl?:string;trackId?:string;onClose:()=>void}){
- const {currentTime,seek}=usePlayer(),appearance=useAppearance(),root=useRef<HTMLDivElement>(null),touch=useRef(0);
+ const {currentTime,seek}=usePlayer({subscribeQueue:false}),appearance=useAppearance(),root=useRef<HTMLDivElement>(null),touch=useRef(0);
  const [selecting,setSelecting]=useState(false),[selected,setSelected]=useState<number[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [aspect,setAspect]=useState<MoodCardAspect>('portrait');
  const [card,setCard]=useState<{url:string;file:File;width:number;height:number}|null>(null);const alive=useRef(true),generation=useRef(0);
@@ -20,7 +21,8 @@ export function LyricsPanel({lyrics,title,artist='',artworkUrl,trackId,onClose}:
  const share=async()=>{if(!card||!canShare)return;setError('');setBusy(true);try{await navigator.share({files:[card.file]});}catch(e){if((e as Error).name!=='AbortError')setError('Couldn’t open sharing. Touch and hold the image to save it instead.');}finally{if(alive.current)setBusy(false);}};
  const back=()=>{if(busy)return;if(card)setCard(null);else{setSelecting(false);setSelected([]);}setError('');};
  return <div className={'lyrics-full-view'+(selecting?' lyrics-selecting':'')} data-native-swipe>
- <header><div className="lyrics-heading">{selecting&&<button className="player-icon" aria-label={card?'Back to line selection':'Cancel line selection'} onClick={back} disabled={busy}><ArrowLeft size={20}/></button>}<div><p className="eyebrow">{card?'YOUR MOOD':selecting?'MAKE IT A MOMENT':lyrics.lines.length?'LIVE LYRICS':'LYRICS'}</p><h2>{card?'A little piece of this song':title}</h2></div></div><button className="player-icon" aria-label="Close lyrics" onClick={onClose}><X size={22}/></button></header>
+ <header><div className="lyrics-heading">{selecting&&<button className="player-icon" aria-label={card?'Back to line selection':'Cancel line selection'} onClick={back} disabled={busy}><ArrowLeft size={20}/></button>}<div><h2>{card ? (appearance.style === 'gotham' ? 'Lyric card' : 'A little piece of this song') : selecting ? 'Select lyrics' : 'Lyrics'}</h2></div></div><button className="player-icon" aria-label="Close lyrics" onClick={onClose}><X size={22}/></button></header>
+ {appearance.style==='gotham' && !selecting && <aside className="noir-libretto"><GothamScene venue="club"/><span>{artist}</span></aside>}
  {!selecting&&<button className="mood-start" onClick={()=>{setSelecting(true);setError('');}}><Share2 size={17}/>Share the mood<span>Turn a line into a keepsake</span></button>}
  {selecting&&!card&&<div className="mood-selection-heading"><p>Choose up to 10 lines</p><span aria-live="polite">{selected.length} / 10</span></div>}
  {card?<div className="mood-preview"><img className="mood-card-image" src={card.url} width={card.width} height={card.height} alt={'Lyric card: '+[...selected].sort((a,b)=>a-b).map(i=>lines[i].text).join(' / ')}/></div>:<div ref={root} className="lyrics-lines" onPointerDown={()=>touch.current=Date.now()} onWheel={()=>touch.current=Date.now()}>{selecting?lines.map((line,i)=>!!line.text.trim()&&<button key={i} className="mood-lyric-choice" aria-pressed={selected.includes(i)} disabled={!selected.includes(i)&&selected.length===10} onClick={()=>setSelected(ids=>ids.includes(i)?ids.filter(id=>id!==i):[...ids,i])}><span className="mood-line-check" aria-hidden="true">{selected.includes(i)&&<Check size={15}/>}</span><span>{line.text}</span></button>):lyrics.lines.length?lyrics.lines.map((line,i)=><button key={i} data-active={i===active} onClick={()=>seek(line.time)} aria-current={i===active?'true':undefined}>{line.text||'♪'}</button>):<p>{lyrics.plain}</p>}</div>}

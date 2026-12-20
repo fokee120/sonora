@@ -1,12 +1,18 @@
 import {ensureSongLyrics} from '../lyrics.js';
 import {retryDownload} from './downloadRetry.js';
-import { Track, Album, Playlist, DownloadState, StorageQuotaInfo } from '../../types/index.js';
-import { dbService } from '../db.js';
+import { Track, Album, Playlist, DownloadState, StorageQuotaInfo, AudioBlobRecord } from '../../types/index.js';
+import { dbService, getDB, writeAccountLibrary } from '../db.js';
 import { IAudioStorage } from './IAudioStorage.js';
 import { IndexedDBAudioStorage } from './IndexedDBAudioStorage.js';
 import { fetchTrackAudio } from '../audio/audioSource.js';
-import { validateAudioBlob } from './audioCompleteness.js';
+import { validateAudioBlob, validatedAudioCopy } from './audioCompleteness.js';
 import { cacheArtwork } from '../artwork.js';
+import { checkServerConnection, isServerOnline, subscribeConnection } from '../serverConnection.js';
+import { playbackPriorityTrack, subscribePlaybackPriority } from '../audio/playbackPriority.js';
+
+const waitingForConnection = Symbol('Download waiting for connection');
+const playlistRetentionMs = 24 * 60 * 60 * 1000;
+const devicePlaylistKey = (id: string) => 'offline:playlist:' + id;
 
 type Listener = () => void;
 
@@ -14,6 +20,7 @@ export class OfflineManager {
   private static instance: OfflineManager;
   public audioStorage: IAudioStorage;
   private activeControllers = new Map<string, AbortController>();
+  private gatePaused = new Set<string>();
   private downloadQueue: Track[] = [];
   private runningDownloads = 0;
   private readonly maxConcurrentDownloads = 20;
@@ -22,20 +29,79 @@ export class OfflineManager {
   private playlistBatches = new Map<string, { cancelled: boolean }>();
   private albumBatches = new Map<string, { cancelled: boolean }>();
   private notificationTimer: ReturnType<typeof setTimeout> | null = null;
+  private accountGeneration = 0;
+  private accountTransitioning = false;
+  private pendingAccountTransitions = new Set<string>();
 
   private initialization: Promise<void>;
   private playlistUpdates: Promise<void> = Promise.resolve();
+  private retainedAudioCheck: Promise<unknown> = Promise.resolve();
+  private retentionWork: Promise<unknown> = Promise.resolve();
+  private retentionTimer: ReturnType<typeof setTimeout> | undefined;
   private disabledPlaylists = new Set<string>();
   private constructor() {
     this.audioStorage = new IndexedDBAudioStorage();
     this.initialization = this.init();
+    void this.requestPersistentStorageOnce();
     void this.initialization.then(()=>this.saveDownloadedLyrics()).catch(()=>{});
     window.addEventListener('sonora:playlist-saved', event => {
       const detail = (event as CustomEvent<{playlist: Playlist; previous?: Playlist}>).detail;
       this.schedulePlaylist(detail.playlist.id, detail.previous);
     });
-    window.addEventListener('online', () => {void this.saveDownloadedLyrics(); void this.processQueue(); void this.reconcileKeptPlaylists(); });
+    window.addEventListener('sonora:account-transition', event => {
+      const detail = (event as CustomEvent<{phase?: string; id?: string}>).detail;
+      const phase = detail?.phase;
+      const id = detail?.id ?? 'unknown-transition';
+      if (phase === 'start') {
+        if (this.pendingAccountTransitions.has(id)) return;
+        this.pendingAccountTransitions.add(id);
+        this.accountGeneration++;
+        this.accountTransitioning = true;
+        for (const batch of this.playlistBatches.values()) batch.cancelled = true;
+        for (const batch of this.albumBatches.values()) batch.cancelled = true;
+        for (const controller of this.activeControllers.values()) controller.abort();
+        this.activeControllers.clear();
+        this.downloadQueue = [];
+        this.downloadsCache.clear();
+        this.disabledPlaylists.clear();
+        this.notify();
+      } else if (phase === 'settled' && this.accountTransitioning) {
+        this.pendingAccountTransitions.delete(id);
+        if (this.pendingAccountTransitions.size) return;
+        this.accountTransitioning = false;
+        // Rebuild receipts only after cloudAccount has atomically restored the
+        // new owner's database. The generation checks in init() prevent an
+        // older initialization from repopulating this cache after another switch.
+        this.initialization = this.init();
+        void this.initialization.then(() => this.reconcileKeptPlaylists()).catch(error => console.warn('Could not restore offline playlists:', error));
+      }
+    });
+    let online = isServerOnline();
+    subscribeConnection(() => {
+      const next = isServerOnline();
+      const reconnected = next && !online;
+      online = next;
+      if (reconnected) {
+        void this.processQueue();
+        void this.reconcileKeptPlaylists();
+      }
+    });
+    window.addEventListener('online', () => { void this.saveDownloadedLyrics(); });
+    subscribePlaybackPriority(gatedId => {
+      if (!gatedId) { void this.processQueue(); return; }
+      // A track is starting: pause other songs' downloads (requeued in the
+      // abort path below) so the starting track has the bandwidth to itself.
+      for (const [id, controller] of this.activeControllers) {
+        if (id === gatedId) continue;
+        this.gatePaused.add(id);
+        controller.abort();
+      }
+    });
     void this.initialization.then(() => this.reconcileKeptPlaylists()).catch(error => console.warn('Could not restore offline playlists:', error));
+    window.addEventListener('pageshow', () => this.scheduleRetentionCleanup());
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) this.scheduleRetentionCleanup();
+    });
   }
 
   private async saveDownloadedLyrics(){
@@ -45,39 +111,62 @@ export class OfflineManager {
   }
 
   private schedulePlaylist(id: string, previous?: Playlist): void {
+    const generation = this.accountGeneration;
     this.playlistUpdates = this.playlistUpdates.then(async () => {
+      if (generation !== this.accountGeneration || this.accountTransitioning) return;
       await this.initialization;
+      if (generation !== this.accountGeneration || this.accountTransitioning) return;
       const playlist = await dbService.getPlaylist(id);
+      if (generation !== this.accountGeneration || this.accountTransitioning) return;
       if (!playlist || playlist.keepDownloaded === false || this.disabledPlaylists.has(id)) return;
-      let keep = playlist.keepDownloaded === true;
-      // Older playlists predate saved offline intent. Infer it from the list
-      // before an addition, so the new song cannot turn that intent off.
+      let localIntent = await dbService.getSetting<boolean | null>(devicePlaylistKey(id), null);
+      if (generation !== this.accountGeneration || this.accountTransitioning) return;
       const priorIds = previous?.trackIds ?? playlist.trackIds;
-      if (!keep && priorIds.length) {
-        const states = await Promise.all(priorIds.map(trackId => dbService.getDownloadState(trackId)));
-        keep = states.every(state => state?.status === 'completed');
-        if (keep) await this.setPlaylistOfflineIntent(id, true);
+      // A synced flag alone cannot authorize a bulk download on this device.
+      // Preserve legacy offline playlists when their prior songs are saved locally.
+      if (localIntent === null && priorIds.length) {
+        const alreadySaved = priorIds.every(trackId => {
+          const state = this.downloadsCache.get(trackId);
+          return state?.status === 'completed' && state.playlistRetentionUntil === undefined;
+        });
+        if (alreadySaved) {
+          await this.setPlaylistOfflineIntent(id, true);
+          if (generation !== this.accountGeneration || this.accountTransitioning) return;
+          localIntent = true;
+        }
       }
-      if (!keep || !navigator.onLine || this.disabledPlaylists.has(id)) return;
-      const added = previous?.keepDownloaded === true
-        ? playlist.trackIds.filter(trackId => !previous.trackIds.includes(trackId))
-        : playlist.trackIds;
-      for (const trackId of added) {
+      if (localIntent === false || (!localIntent && playlist.keepDownloaded !== true)) return;
+      if (localIntent && !isServerOnline()) return;
+      const existingIds = localIntent && previous?.keepDownloaded === true ? new Set(previous.trackIds) : null;
+      for (const trackId of playlist.trackIds) {
+        if (generation !== this.accountGeneration || this.accountTransitioning) break;
+        if (existingIds?.has(trackId) || this.isTrackDownloaded(trackId)) continue;
+        if (!localIntent && !await this.audioStorage.has(trackId)) continue;
+        if (generation !== this.accountGeneration || this.accountTransitioning) break;
         if (this.disabledPlaylists.has(id)) break;
         const latest = await dbService.getPlaylist(id);
+        if (generation !== this.accountGeneration || this.accountTransitioning) break;
         if (!latest || latest.keepDownloaded === false || !latest.trackIds.includes(trackId)) continue;
         const track = await dbService.getTrack(trackId);
-        if (track) await this.downloadTrack(track);
+        if (track) await this.downloadTrack(track, 'playlist', localIntent === true);
       }
     }).catch(error => console.warn('Could not keep playlist offline:', error));
   }
 
   private async reconcileKeptPlaylists(): Promise<void> {
+    const generation = this.accountGeneration;
     await this.initialization;
-    for (const playlist of await dbService.getAllPlaylists()) this.schedulePlaylist(playlist.id);
+    if (generation !== this.accountGeneration || this.accountTransitioning) return;
+    const playlists = await dbService.getAllPlaylists();
+    if (generation !== this.accountGeneration || this.accountTransitioning) return;
+    for (const playlist of playlists) {
+      if (generation !== this.accountGeneration || this.accountTransitioning) return;
+      this.schedulePlaylist(playlist.id);
+    }
   }
 
   private async setPlaylistOfflineIntent(id: string, keepDownloaded: boolean): Promise<void> {
+    await dbService.setSetting(devicePlaylistKey(id), keepDownloaded);
     await dbService.mutatePlaylist(id, playlist => ({...playlist, keepDownloaded}));
     window.dispatchEvent(new Event('sonora:playlist-offline-changed'));
   }
@@ -104,21 +193,35 @@ export class OfflineManager {
   }
 
   private async init(): Promise<void> {
+    const generation = this.accountGeneration;
     try {
-      await this.requestPersistentStorageOnce();
       const records = await dbService.getAllDownloads();
       for (const record of records) {
+        if (generation !== this.accountGeneration || this.accountTransitioning) return;
         if (this.downloadsCache.has(record.trackId)) continue;
         if (record.status === 'queued' || record.status === 'downloading') {
           const track = await dbService.getTrack(record.trackId);
-          if (track) { const queued = { ...record, status: 'queued' as const, progress: 0 }; this.downloadsCache.set(record.trackId, queued); this.downloadQueue.push(track); await dbService.saveDownloadState(queued); }
+          if (generation !== this.accountGeneration || this.accountTransitioning) return;
+          const localOnly = record.savedSeparately === false && record.networkDownloadAllowed !== true;
+          if (localOnly && (!track || !await this.audioStorage.has(record.trackId))) {
+            await dbService.removeDownloadState(record.trackId);
+            continue;
+          }
+          if (track) {
+            const queued: DownloadState = { ...record, status: 'queued', progress: 0, networkDownloadAllowed: !localOnly };
+            this.downloadsCache.set(record.trackId, queued);
+            this.downloadQueue.push(track);
+            await dbService.saveDownloadState(queued);
+          }
           else { const failed = { ...record, status: 'failed' as const, error: 'Song information is missing. Search for it again.' }; this.downloadsCache.set(record.trackId, failed); await dbService.saveDownloadState(failed); }
         } else this.downloadsCache.set(record.trackId, record);
       }
+      if (generation !== this.accountGeneration || this.accountTransitioning) return;
       this.notify();
+      this.scheduleRetentionCleanup();
       void this.processQueue();
     } catch (err) {
-      console.error('Failed to initialize downloads cache:', err);
+      if (generation === this.accountGeneration && !this.accountTransitioning) console.error('Failed to initialize downloads cache:', err);
     }
   }
 
@@ -146,6 +249,64 @@ export class OfflineManager {
     this.notificationTimer = setTimeout(() => { this.notificationTimer = null; for (const listener of this.listeners) listener(); }, 100);
   }
 
+  public createDownloadRestore(backupMagic: string) {
+    const generation = this.accountGeneration;
+    const assertAccount = () => {
+      if (this.accountTransitioning || this.accountGeneration !== generation) throw new Error('Account changed during restore.');
+    };
+    return async (track: Track, slice: Blob) => {
+      await this.initialization;
+      assertAccount();
+      let damaged: AudioBlobRecord | undefined;
+      if (this.isTrackDownloaded(track.id)) {
+        const previous = await (await getDB()).get('audioBlobs', track.id);
+        if (previous?.blob?.size) {
+          // Old WebKit restores could save the whole archive under a song's ID.
+          if (previous.blob.size !== previous.size || await previous.blob.slice(0, backupMagic.length).text() === backupMagic) {
+            damaged = previous;
+          } else return false;
+        }
+      }
+      // WebKit can persist the backing archive of a File slice. Store fresh
+      // bytes for this song, using the same read that validates its duration.
+      const blob = await validatedAudioCopy(slice, track);
+      assertAccount();
+      const state: DownloadState = {
+        trackId: track.id, status: 'completed', progress: 100, downloadedAt: Date.now(), savedSeparately: true,
+        bytesDownloaded: blob.size, totalBytes: blob.size,
+      };
+      const stored = await writeAccountLibrary(['tracks', 'downloads', 'audioBlobs'], async tx => {
+        assertAccount();
+        const downloads = tx.objectStore('downloads');
+        const audio = tx.objectStore('audioBlobs');
+        const existing = await downloads.get(track.id);
+        if (existing?.status === 'downloading' || existing?.status === 'queued') return false;
+        if (existing?.status === 'completed') {
+          const current = await audio.get(track.id);
+          if (current?.blob?.size && (!damaged || current.cachedAt !== damaged.cachedAt
+            || current.size !== damaged.size || current.blob.size !== damaged.blob.size)) return false;
+        }
+        const tracks = tx.objectStore('tracks');
+        if (!await tracks.count(track.id)) await tracks.put(track);
+        await audio.put({ trackId: track.id, blob, mimeType: blob.type, size: blob.size, cachedAt: Date.now() });
+        await downloads.put(state);
+        return true;
+      });
+      assertAccount();
+      if (stored) {
+        this.downloadsCache.set(track.id, state);
+        this.notify();
+        window.dispatchEvent(new CustomEvent('sonora:download-complete', { detail: track.id }));
+        window.dispatchEvent(new Event('sonora:library-local-changed'));
+      }
+      return stored;
+    };
+  }
+
+  public whenReady(): Promise<void> {
+    return this.initialization;
+  }
+
   public hasPendingDownloads(): boolean {
     return this.activeControllers.size > 0 || this.downloadQueue.length > 0;
   }
@@ -160,9 +321,11 @@ export class OfflineManager {
   }
 
   /** Check legacy files lazily, retaining bytes and all unrelated downloads. */
-  public async validateLocalAudio(track: Track, blob: Blob, signal?: AbortSignal): Promise<void> {
+  public async validateLocalAudio(track: Track, blob: Blob, signal?: AbortSignal, copyForPlayback = false): Promise<Blob> {
     try {
+      if (copyForPlayback) return await validatedAudioCopy(blob, track, signal);
       await validateAudioBlob(blob, track, signal);
+      return blob;
     } catch (error) {
       signal?.throwIfAborted();
       const existing = this.downloadsCache.get(track.id);
@@ -234,10 +397,25 @@ export class OfflineManager {
   /**
    * Download a single track
    */
-  public async downloadTrack(track: Track): Promise<void> {
-    // If already downloaded or in progress, return
+  public async downloadTrack(track: Track, source: 'separate' | 'playlist' = 'separate', networkDownloadAllowed = true): Promise<void> {
+    const generation = this.accountGeneration;
+    await this.initialization;
+    if (this.accountTransitioning || generation !== this.accountGeneration) return;
+    await this.retentionWork;
+    if (this.accountTransitioning || generation !== this.accountGeneration) return;
     const current = this.downloadsCache.get(track.id);
     if (current?.status === 'completed' || current?.status === 'downloading' || current?.status === 'queued') {
+      const pinSeparately = source === 'separate' && !current.savedSeparately;
+      const allowNetwork = networkDownloadAllowed && current.networkDownloadAllowed === false;
+      if (pinSeparately || allowNetwork) {
+        const saved = {
+          ...current,
+          ...(pinSeparately ? { savedSeparately: true, playlistRetentionUntil: undefined } : {}),
+          networkDownloadAllowed: networkDownloadAllowed || current.networkDownloadAllowed,
+        };
+        this.downloadsCache.set(track.id, saved);
+        await dbService.saveDownloadState(saved);
+      }
       return;
     }
 
@@ -249,12 +427,14 @@ export class OfflineManager {
       progress: 0,
       bytesDownloaded: 0,
       totalBytes: track.sizeBytes || 0,
+      savedSeparately: source === 'separate',
+      networkDownloadAllowed,
     };
 
     this.downloadsCache.set(track.id, initialDownloadState);
     await dbService.saveDownloadState(initialDownloadState);
     await dbService.saveTracks([track]); // cache track metadata locally
-    if (this.downloadsCache.get(track.id) !== initialDownloadState) return;
+    if (!this.downloadQueue.includes(track)) return;
     this.notify();
 
     this.processQueue();
@@ -264,9 +444,14 @@ export class OfflineManager {
    * Process queued downloads
    */
   private async processQueue(): Promise<void> {
-    if (!navigator.onLine) return;
     while (this.downloadQueue.length > 0 && this.runningDownloads < this.maxConcurrentDownloads) {
-      const track = this.downloadQueue.shift();
+      const gatedId = playbackPriorityTrack();
+      const index = gatedId
+        ? this.downloadQueue.findIndex(track => track.id === gatedId)
+        : isServerOnline() ? 0 : this.downloadQueue.findIndex(track =>
+        this.downloadsCache.get(track.id)?.networkDownloadAllowed === false);
+      if (index === -1) break;
+      const [track] = this.downloadQueue.splice(index, 1);
       if (!track) break;
 
       // Double check if cancelled
@@ -280,12 +465,28 @@ export class OfflineManager {
     }
   }
 
+  private async retainedAudio(track: Track, signal: AbortSignal): Promise<Blob | null> {
+    // An account restore can clear the download receipt while leaving the file
+    // intact. Verify one local file at a time before asking the server again.
+    const check = this.retainedAudioCheck.then(async () => {
+      signal.throwIfAborted();
+      const blob = await this.audioStorage.get(track.id);
+      if (!blob?.size) return null;
+      await validateAudioBlob(blob, track, signal);
+      return blob;
+    }).catch(() => null);
+    this.retainedAudioCheck = check;
+    return check;
+  }
+
   private async executeTrackDownload(track: Track): Promise<void> {
+    const generation = this.accountGeneration;
     const controller = new AbortController();
     this.activeControllers.set(track.id, controller);
 
     const updateState = async (updates: Partial<DownloadState>) => {
       controller.signal.throwIfAborted();
+      if (generation !== this.accountGeneration || this.accountTransitioning) throw new DOMException('Account changed during download.', 'AbortError');
       const existing = this.downloadsCache.get(track.id) || {
         trackId: track.id,
         status: 'queued' as const,
@@ -294,12 +495,30 @@ export class OfflineManager {
         totalBytes: track.sizeBytes || 0,
       };
       const updated: DownloadState = { ...existing, ...updates };
-      this.downloadsCache.set(track.id, updated);
       await dbService.saveDownloadState(updated);
+      if (generation !== this.accountGeneration || this.accountTransitioning) throw new DOMException('Account changed during download.', 'AbortError');
+      this.downloadsCache.set(track.id, updated);
       this.notify();
     };
 
     try {
+      const retained = await this.retainedAudio(track, controller.signal);
+      controller.signal.throwIfAborted();
+      if (retained) {
+        await updateState({
+          status: 'completed', progress: 100, phase: undefined, error: undefined,
+          bytesDownloaded: retained.size, totalBytes: retained.size,
+          downloadedAt: this.downloadsCache.get(track.id)?.downloadedAt ?? Date.now(),
+        });
+        return;
+      }
+      if (this.downloadsCache.get(track.id)?.networkDownloadAllowed === false) {
+        await updateState({
+          status: 'failed', progress: 0, phase: undefined,
+          error: 'Saved audio is incomplete. Download this song to replace it.',
+        });
+        return;
+      }
       await updateState({ status: 'downloading', progress: 0, phase: 'preparing', recordedSeconds: 0, sourceDuration: 0 });
       // Cover failures never discard a successfully downloaded song.
       const lyricsTask=ensureSongLyrics(track).catch(()=>null);
@@ -307,6 +526,7 @@ export class OfflineManager {
 
       await retryDownload(async()=>{
       controller.signal.throwIfAborted();
+      if (!isServerOnline()) throw waitingForConnection;
       await updateState({status:'downloading',phase:'preparing',progress:0,bytesDownloaded:0,totalBytes:track.sizeBytes||0,error:undefined});
       let attemptResponse:Response|undefined,attemptReader:ReadableStreamDefaultReader<Uint8Array>|undefined;
       try{
@@ -381,12 +601,42 @@ export class OfflineManager {
         totalBytes: combinedBlob.size,
         downloadedAt: Date.now(),
       });
+      }catch (error) {
+        if (error instanceof TypeError && !controller.signal.aborted && isServerOnline()) await checkServerConnection();
+        if (!isServerOnline()) throw waitingForConnection;
+        throw error;
       }finally{if(attemptReader){await attemptReader.cancel().catch(()=>{});attemptReader.releaseLock();}else await attemptResponse?.body?.cancel().catch(()=>{});}
-      },controller.signal,async()=>{controller.signal.throwIfAborted();await updateState({status:'downloading',phase:'preparing',progress:0,bytesDownloaded:0,error:undefined});});
+      },controller.signal,async()=>{
+        controller.signal.throwIfAborted();
+        if (!isServerOnline()) throw waitingForConnection;
+        await updateState({status:'downloading',phase:'preparing',progress:0,bytesDownloaded:0,error:undefined});
+      });
     } catch (err: any) {
-      if (controller.signal.aborted) {
+      if (generation !== this.accountGeneration || this.accountTransitioning) {
+        // The new owner's download receipts are being restored. Do not let an
+        // old worker remove or overwrite those records, even if it settles late.
+      } else if (controller.signal.aborted) {
+        if (this.gatePaused.delete(track.id) && this.activeControllers.get(track.id)===controller
+          && generation === this.accountGeneration && !this.accountTransitioning) {
+          // Paused for playback priority, not cancelled: back to queued,
+          // partial bytes discarded, resumes when playback starts.
+          const queued: DownloadState = { trackId: track.id, status: 'queued', progress: 0, bytesDownloaded: 0,
+            totalBytes: track.sizeBytes || 0, recordedSeconds: 0, sourceDuration: 0,
+            sourceBytesDownloaded: 0, sourceTotalBytes: 0, error: undefined,
+            networkDownloadAllowed: this.downloadsCache.get(track.id)?.networkDownloadAllowed };
+          this.downloadsCache.set(track.id, queued);
+          await dbService.saveDownloadState(queued);
+          if (!this.downloadQueue.some(item => item.id === track.id)) this.downloadQueue.unshift(track);
+          this.notify();
         // cancelDownload already removes state; never erase a newer retry.
-        if(this.activeControllers.get(track.id)===controller){this.downloadsCache.delete(track.id);await dbService.removeDownloadState(track.id);}
+        } else if(this.activeControllers.get(track.id)===controller){this.downloadsCache.delete(track.id);await dbService.removeDownloadState(track.id);}
+      } else if (err === waitingForConnection || !isServerOnline()) {
+        await updateState({
+          status: 'queued', phase: undefined, progress: 0, bytesDownloaded: 0,
+          totalBytes: track.sizeBytes || 0, recordedSeconds: 0, sourceDuration: 0,
+          sourceBytesDownloaded: 0, sourceTotalBytes: 0, error: undefined,
+        });
+        if (!controller.signal.aborted) this.downloadQueue.push(track);
       } else {
         console.error(`Download failed for track ${track.title}:`, err);
         await updateState({
@@ -404,6 +654,7 @@ export class OfflineManager {
    * Download all tracks in an album
    */
   public async downloadAlbum(album: Album): Promise<void> {
+    if (this.accountTransitioning) return;
     if (!album.tracks?.length || this.albumBatches.has(album.id)) return;
     const batch = { cancelled: false };
     this.albumBatches.set(album.id, batch);
@@ -418,6 +669,7 @@ export class OfflineManager {
   }
 
   public cancelAlbumDownloads(album: Album): void {
+    if (this.accountTransitioning) return;
     const batch = this.albumBatches.get(album.id);
     if (batch) batch.cancelled = true;
     for (const track of album.tracks || []) {
@@ -429,21 +681,27 @@ export class OfflineManager {
    * Download all tracks in a playlist
    */
   public async downloadPlaylist(playlist: Playlist, tracks: Track[]): Promise<void> {
+    if (this.accountTransitioning) return;
+    if (this.playlistBatches.has(playlist.id)) return;
+    const batch = { cancelled: false };
+    this.playlistBatches.set(playlist.id, batch);
     this.disabledPlaylists.delete(playlist.id);
-    await this.setPlaylistOfflineIntent(playlist.id, true);
-    const batch = { cancelled: false }; this.playlistBatches.set(playlist.id, batch);
-    const trackMap = new Map(tracks.map((t) => [t.id, t]));
-    for (const trackId of playlist.trackIds) {
-      if (batch.cancelled || this.disabledPlaylists.has(playlist.id)) break;
-      const track = trackMap.get(trackId);
-      if (track) {
-        await this.downloadTrack(track);
+    try {
+      await this.runRetentionWork(() => this.setPlaylistOfflineIntent(playlist.id, true));
+      const trackMap = new Map(tracks.map(track => [track.id, track]));
+      for (const id of new Set(playlist.trackIds)) {
+        if (batch.cancelled || this.disabledPlaylists.has(playlist.id)) break;
+        if (this.isTrackDownloaded(id)) continue;
+        const track = trackMap.get(id);
+        if (track) await this.downloadTrack(track, 'playlist');
       }
+    } finally {
+      this.playlistBatches.delete(playlist.id);
     }
-    if (this.playlistBatches.get(playlist.id) === batch) this.playlistBatches.delete(playlist.id);
   }
 
   public cancelPlaylistDownloads(playlist: Playlist): void {
+    if (this.accountTransitioning) return;
     this.disabledPlaylists.add(playlist.id);
     void this.setPlaylistOfflineIntent(playlist.id, false).catch(() => {});
     const batch = this.playlistBatches.get(playlist.id); if (batch) batch.cancelled = true;
@@ -454,6 +712,8 @@ export class OfflineManager {
    * Cancel an active or queued download
    */
   public cancelDownload(trackId: string): void {
+    if (this.accountTransitioning) return;
+    const generation = this.accountGeneration;
     const controller = this.activeControllers.get(trackId);
     if (controller) {
       controller.abort();
@@ -463,7 +723,9 @@ export class OfflineManager {
     // Remove from in-memory queue
     this.downloadQueue = this.downloadQueue.filter((t) => t.id !== trackId);
     this.downloadsCache.delete(trackId);
-    dbService.removeDownloadState(trackId);
+    void dbService.removeDownloadState(trackId).catch(error => {
+      if (generation === this.accountGeneration && !this.accountTransitioning) console.warn('Could not cancel download:', error);
+    });
     this.notify();
   }
 
@@ -471,8 +733,11 @@ export class OfflineManager {
    * Remove a single downloaded track
    */
   public async removeTrackDownload(trackId: string): Promise<void> {
+    if (this.accountTransitioning) return;
+    const generation = this.accountGeneration;
     this.cancelDownload(trackId);
     await this.audioStorage.delete(trackId);
+    if (generation !== this.accountGeneration || this.accountTransitioning) return;
     await dbService.removeDownloadState(trackId);
     this.downloadsCache.delete(trackId);
     this.notify();
@@ -482,30 +747,93 @@ export class OfflineManager {
    * Remove entire album download
    */
   public async removeAlbumDownload(album: Album): Promise<void> {
+    if (this.accountTransitioning) return;
     if (!album.tracks) return;
+    const generation = this.accountGeneration;
     for (const track of album.tracks) {
+      if (generation !== this.accountGeneration || this.accountTransitioning) return;
       await this.removeTrackDownload(track.id);
     }
   }
 
-  /**
-   * Remove entire playlist download
-   */
-  public async removePlaylistDownload(playlist: Playlist): Promise<void> {
-    this.disabledPlaylists.add(playlist.id);
-    await this.setPlaylistOfflineIntent(playlist.id, false);
-    for (const trackId of playlist.trackIds) {
-      await this.removeTrackDownload(trackId);
+  private runRetentionWork<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.retentionWork.then(work);
+    this.retentionWork = next.catch(() => {});
+    return next;
+  }
+
+  private scheduleRetentionCleanup(retryDelay = 0): void {
+    clearTimeout(this.retentionTimer);
+    let next = Infinity;
+    for (const state of this.downloadsCache.values()) {
+      if (state.status === 'completed' && state.playlistRetentionUntil !== undefined) {
+        next = Math.min(next, state.playlistRetentionUntil);
+      }
     }
+    if (Number.isFinite(next)) {
+      this.retentionTimer = setTimeout(() => {
+        void this.expireRetainedDownloads().then(
+          () => this.scheduleRetentionCleanup(),
+          error => {
+            console.warn('Could not clear expired playlist downloads:', error);
+            this.scheduleRetentionCleanup(60_000);
+          },
+        );
+      }, Math.max(retryDelay, next - Date.now()));
+    }
+  }
+
+  private async expireRetainedDownloads(): Promise<void> {
+    await this.initialization;
+    await this.runRetentionWork(async () => {
+      const now = Date.now();
+      const expired = [...this.downloadsCache.values()].filter(state =>
+        state.status === 'completed' && state.playlistRetentionUntil !== undefined && state.playlistRetentionUntil <= now);
+      if (!expired.length) return;
+      const updates = await dbService.expirePlaylistDownloads(expired.map(state => state.trackId), now);
+      for (const state of expired) {
+        if (this.downloadsCache.get(state.trackId) !== state) continue;
+        const updated = updates.get(state.trackId);
+        if (updated) this.downloadsCache.set(state.trackId, updated);
+        else this.downloadsCache.delete(state.trackId);
+      }
+      this.notify();
+    });
+  }
+
+  /** Leave the device copy in Downloads after turning off automatic offline saving. */
+  public async removePlaylistDownload(playlist: Playlist): Promise<void> {
+    if (this.accountTransitioning) return;
+    const generation = this.accountGeneration;
+    await this.initialization;
+    if (generation !== this.accountGeneration || this.accountTransitioning) return;
+    await this.runRetentionWork(async () => {
+      if (generation !== this.accountGeneration || this.accountTransitioning) return;
+      this.disabledPlaylists.add(playlist.id);
+      const batch = this.playlistBatches.get(playlist.id);
+      if (batch) batch.cancelled = true;
+      await dbService.setSetting(devicePlaylistKey(playlist.id), false);
+      const retained = await dbService.releasePlaylistDownload(playlist.id, Date.now() + playlistRetentionMs);
+      for (const state of retained) this.downloadsCache.set(state.trackId, state);
+      window.dispatchEvent(new Event('sonora:playlist-offline-changed'));
+      this.scheduleRetentionCleanup();
+      this.notify();
+    });
   }
 
   /**
    * Clear all offline downloads and cache
    */
   public async clearAllDownloads(): Promise<void> {
-    for (const playlist of await dbService.getAllPlaylists()) {
+    if (this.accountTransitioning) return;
+    const generation = this.accountGeneration;
+    const playlists = await dbService.getAllPlaylists();
+    if (generation !== this.accountGeneration || this.accountTransitioning) return;
+    for (const playlist of playlists) {
+      if (generation !== this.accountGeneration || this.accountTransitioning) return;
       this.disabledPlaylists.add(playlist.id);
       if (playlist.keepDownloaded !== false) await this.setPlaylistOfflineIntent(playlist.id, false);
+      else await dbService.setSetting(devicePlaylistKey(playlist.id), false);
     }
     for (const batch of this.albumBatches.values()) batch.cancelled = true;
     // Abort any active downloads
@@ -517,6 +845,8 @@ export class OfflineManager {
     this.downloadsCache.clear();
 
     await this.audioStorage.clear();
+    if (generation !== this.accountGeneration || this.accountTransitioning) return;
+    this.scheduleRetentionCleanup();
     this.notify();
   }
 

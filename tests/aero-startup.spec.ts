@@ -20,22 +20,35 @@ test('returning listener opens the library during a slow session check and stays
   await page.goto('/');
   await expect(navigation(page)).toBeVisible();
 
+  await page.addInitScript(() => {
+    (window as Window & {sawSignIn?: boolean}).sawSignIn = false;
+    new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof Element && (node.matches('.signin-page') || node.querySelector('.signin-page'))) {
+            (window as Window & {sawSignIn?: boolean}).sawSignIn = true;
+          }
+        }
+      }
+    }).observe(document, {childList: true, subtree: true});
+  });
   let release!: () => void;
   const delay = new Promise<void>(resolve => { release = resolve; });
   await page.route('**/api/account/session', async route => {
     await delay;
-    await route.fulfill({ status: 503, json: { error: 'temporarily_unavailable' } });
+    await route.abort('internetdisconnected');
   });
   try {
     await page.reload();
     await expect(navigation(page)).toBeVisible();
-    expect(await page.getByText('Welcome to Sonora').count()).toBe(0);
+    expect(await page.evaluate(() => (window as Window & {sawSignIn?: boolean}).sawSignIn)).toBe(false);
   } finally { release(); }
   await expect.poll(() => page.evaluate(async () => {
     const path = '/src/lib/cloudAccount.ts';
     return (await import(path)).accountSnapshot().sessionUnavailable;
   })).toBe(true);
   await expect(navigation(page)).toBeVisible();
+  expect(await page.evaluate(() => (window as Window & {sawSignIn?: boolean}).sawSignIn)).toBe(false);
   await page.unroute('**/api/account/session');
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect.poll(() => page.evaluate(async () => {

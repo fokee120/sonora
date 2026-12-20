@@ -127,7 +127,7 @@ export function PlaylistImportForm({ onImported, onBusyChange, onVideos, initial
       <form className="playlist-import-link" onSubmit={fetchLink}>
         {onVideos ?
           <textarea rows={1} aria-label="Playlist URL" value={url} disabled={!!progress} onChange={e => setUrl(e.target.value)}
-            placeholder="Spotify or YouTube link" autoCapitalize="none" autoCorrect="off" spellCheck={false} /> :
+            placeholder="Spotify or YouTube link" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} /> :
           <input type="text" aria-label="Playlist URL" value={url} disabled={!!progress} onChange={e => setUrl(e.target.value)}
             placeholder="Spotify or YouTube playlist link" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} />}
         <button type="submit" className="action-button" disabled={!!progress || !url.trim()}>
@@ -145,7 +145,7 @@ export function PlaylistImportForm({ onImported, onBusyChange, onVideos, initial
       </div>
     </>}
     {preview && <>
-      <p className="text-sm"><strong>{preview.title}</strong> · {preview.tracks.length} songs</p>
+      <p className="text-sm"><strong>{preview.title}</strong> · {preview.tracks.length} {preview.tracks.length === 1 ? "song" : "songs"}</p>
       {preview.warning && <p role="note" className="text-xs text-amber-300">{preview.warning}</p>}
       <div className="flex items-center gap-3">
         <button className="action-button" disabled={!!progress}
@@ -161,7 +161,7 @@ export function PlaylistImportForm({ onImported, onBusyChange, onVideos, initial
 export function ImportPlaylistModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const close = () => { if (!busy) onClose(); };
-  return <Overlay isOpen={isOpen} onClose={close} label="Import playlist">
+  return <Overlay isOpen={isOpen} onClose={close} label="Import playlist" keyboardAware>
     <div className="p-4 sm:p-5">
       <header className="section-heading mb-3">
         <h2 className="flex items-center gap-2"><Link2 size={18} />Import playlist</h2>

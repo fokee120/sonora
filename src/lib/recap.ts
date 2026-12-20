@@ -13,19 +13,19 @@ export function dayLabel(time: number, now = Date.now()) {
   return time >= recent.getTime() ? date.toLocaleDateString('en-US',{weekday:'long'}) : numericDate(time);
 }
 export function numericDate(time: number) { const d=new Date(time); return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`; }
-export function rankPlays(entries: PlayEntry[], tracks: Track[], kind: 'song'|'artist'|'genre') {
+export function rankPlays(entries: PlayEntry[], tracks: Track[], kind: 'song'|'artist'|'genre', limit = 3, genres: Record<string, string> = {}) {
   const byId=new Map(tracks.map(t=>[t.id,t]));
   const groups=new Map<string,{name:string;count:number;track?:Track;unique:Set<string>}>();
   for(const entry of entries){
     const track=byId.get(entry.trackId) || entry.track;
     if(!track) continue;
-    const name=kind==='song'?track.title:kind==='artist'?track.artist:track.genre;
+    const name=kind==='song'?track.title:kind==='artist'?track.artist:track.genre || entry.track?.genre || genres[track.id];
     if(!name?.trim()) continue;
     const key=kind==='song'?track.id:name.trim().toLocaleLowerCase();
     const group=groups.get(key)||{name:name.trim(),count:0,track,unique:new Set<string>()};
     group.count++;group.unique.add(track.id);groups.set(key,group);
   }
-  return [...groups.values()].sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name)).slice(0,3);
+  return [...groups.values()].sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name)).slice(0,limit);
 }
 export interface WeeklySnapshot {start:number;release:number;end:number;entries:PlayEntry[];}
 /** Saturday releases close at midnight; later listening cannot alter the released edition. */

@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import {setTimeout as wait} from 'node:timers/promises';
 
-import { access, mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { access, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { finalizeFile, type DownloadArtifact } from './DownloadArtifact.js';
 import type { CaptureProgress } from './DownloadJobs.js';
+import { createDownloadStaging, removeDownloadStaging } from './DownloadStaging.js';
 
 const LIMIT = 256 * 1024 * 1024;
 export function canRefreshDirectSource(error:unknown){const message=error instanceof Error?error.message:'';return !/sign in|private video|members.only|not available in your country|age.restricted|confirm.+bot/i.test(message)&&/unable to download video data:[^\r\n]*HTTP Error (?:403|410)/i.test(message);}
@@ -24,22 +25,23 @@ export class DirectDownloader {
       }
       if (!command) throw Object.assign(new Error('Fast download unavailable: install yt-dlp[default] in .sonora/tools/yt-dlp-env or configure SONORA_YTDLP_PYTHON'), { code: 'fast_download_unavailable', status: 503 });
     }
+    const directory = await createDownloadStaging('direct');
     const controller = new AbortController();
     const combined = AbortSignal.any([signal, controller.signal]);
     const timeout = setTimeout(() => controller.abort(new Error('Download exceeded the 10 minute timeout')), 600_000);
-    const root = resolve('.sonora/downloads');
-    await mkdir(root, { recursive: true });
-    const directory = await mkdtemp(join(root, 'direct-'));
     const report = (phase: CaptureProgress['phase'], downloadedBytes = 0, totalBytes = 0, sourceDuration = 0) => onProgress?.({ phase, progress: totalBytes > 0 ? Math.min(95, Math.floor(downloadedBytes / totalBytes * 95)) : 0, downloadedBytes, totalBytes, recordedSeconds: 0, sourceDuration });
     let downloadedBytes = 0, totalBytes = 0, retained = false;
     try {
+      combined.throwIfAborted();
       report('preparing');
       const extract = (attempt:number) => new Promise<void>((resolveProcess, reject) => {
         combined.throwIfAborted();
         const child = spawn(command!.executable, [...command!.args, ...(attempt>0?['--no-cache-dir','--no-continue']:[]), '--ignore-config', '--no-playlist', '--js-runtimes', `node:${process.execPath}`, '--socket-timeout', '12', '--retries', '1', '--extractor-retries', '1', '--newline', '--progress', '--progress-template', 'download:SONORA_PROGRESS:%(progress)j', '--write-info-json', '--no-clean-info-json', '--max-filesize', String(LIMIT), '-f', 'bestaudio[acodec=opus]/bestaudio[ext=webm]/bestaudio', '-o', join(directory, 'source.%(ext)s'), `https://www.youtube.com/watch?v=${videoId}`], { windowsHide: true, shell: false });
         let pending = '', diagnostics = '', failure: Error | undefined, checking = false;
+        let terminating = false;
         const kill = () => {
-          if (!child.pid) return;
+          if (terminating || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
+          terminating = true;
           if (process.platform === 'win32') {
             const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', shell: false });
             killer.on('error', () => child.kill('SIGKILL'));
@@ -49,7 +51,7 @@ export class DirectDownloader {
         combined.addEventListener('abort', abort, { once: true });
         // Enforce the cap even when the remote server reports an unknown/inaccurate size.
         const diskCheck = setInterval(async () => {
-          if (checking) return; checking = true;
+          if (checking || terminating) return; checking = true;
           try {
             const entries = await readdir(directory);
             let size = 0;
@@ -107,8 +109,8 @@ export class DirectDownloader {
       await rm(path, { force: true });
       await rm(metadataPath, { force: true });
       retained = true;
-      return { path: output, ...validated, dispose: () => rm(directory, { recursive: true, force: true }) };
-    } finally { clearTimeout(timeout); if (!retained) await rm(directory, { recursive: true, force: true }); }
+      return { path: output, ...validated, dispose: () => removeDownloadStaging(directory) };
+    } finally { clearTimeout(timeout); if (!retained) await removeDownloadStaging(directory); }
   }
 }
 export const directDownloader = new DirectDownloader();

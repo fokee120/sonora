@@ -22,7 +22,19 @@ test.beforeEach(async ({ page }, info) => {
     };
     const audios: any[] = []; (window as any).__mediaAudios = audios;
     class AudioFixture extends EventTarget {
-      src = ''; currentTime = 0; duration = Infinity; volume = 1; playbackRate = 1; preload = ''; paused = true; error = null;
+      private url = '';
+      get src() { return this.url; }
+      set src(value: string) {
+        this.url = value;
+        if (value) { this.error = null; this.ended = false; }
+        if (value.includes('seekRevision') || value.includes('/source')) queueMicrotask(() => {
+          if (this.url !== value) return;
+          this.currentTime = 0;
+          if (value.includes('/source')) this.duration = 180;
+          this.dispatchEvent(new Event('loadedmetadata'));
+        });
+      }
+      currentTime = 0; duration = Infinity; volume = 1; playbackRate = 1; preload = ''; paused = true; ended = false; error = null;
       buffered = { length: 0, end: () => 0 };
       constructor() { super(); audios.push(this); }
       play() { this.paused = false; queueMicrotask(() => this.dispatchEvent(new Event('playing'))); return Promise.resolve(); }
@@ -59,20 +71,42 @@ async function start(page: Page, index = 0) {
   }, { tracks, index });
 }
 
-test('lock-screen buttons skip songs, including Previous after more than three seconds', async ({ page }) => {
-  await start(page);
+test('iOS Previous restarts after three seconds and skips near the beginning', async ({ page }) => {
+  await start(page, 1);
   const result = await page.evaluate(async () => {
     const handlers = (window as any).__mediaHandlers;
     const path = '/src/lib/audio/PlayerEngine.ts'; const engine = (await import(path)).playerEngine;
-    handlers.nexttrack();
-    const nextId = engine.getState().currentTrack?.id;
-    await Promise.resolve();
-    const audio = (window as any).__mediaAudios.at(-1); audio.currentTime = 45; audio.dispatchEvent(new Event('timeupdate'));
+    const audio = (window as any).__mediaAudios.at(-1);
+    audio.currentTime = 45;
+    audio.dispatchEvent(new Event('timeupdate'));
     handlers.previoustrack();
-    return { nextId, previousId: engine.getState().currentTrack?.id, back: handlers.seekbackward, forward: handlers.seekforward, seekTo: typeof handlers.seekto };
+    const oldPaused = audio.paused;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const restarted = engine.getState();
+    handlers.previoustrack();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    return { oldPaused, restarted: restarted.currentTrack?.id, position: restarted.currentTime,
+      previous: engine.getState().currentTrack?.id, back: handlers.seekbackward, forward: handlers.seekforward, seekTo: typeof handlers.seekto };
   });
-  expect(result.nextId).toBe(tracks[1].id); expect(result.previousId).toBe(tracks[0].id);
-  expect(result.back).toBeNull(); expect(result.forward).toBeNull(); expect(result.seekTo).toBe('function');
+  expect(result).toEqual({ oldPaused: false, restarted: tracks[1].id, position: 0,
+    previous: tracks[0].id, back: null, forward: null, seekTo: 'function' });
+});
+
+test('iOS streaming seeks stay on one source and resume at the latest requested timestamp', async ({ page }) => {
+  await start(page);
+  const result = await page.evaluate(async () => {
+    const path = '/src/lib/audio/PlayerEngine.ts'; const engine = (await import(path)).playerEngine;
+    const old = (window as any).__mediaAudios.at(-1);
+    const src = old.src;
+    old.currentTime = 21; old.dispatchEvent(new Event('timeupdate'));
+    engine.seek(42);
+    const pausedImmediately = old.paused;
+    engine.seek(76);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const audio = (window as any).__mediaAudios.at(-1);
+    return { pausedImmediately, position: engine.getState().currentTime, sameSource: audio.src === src, muted: audio.muted, playing: engine.getState().isPlaying };
+  });
+  expect(result).toEqual({ pausedImmediately: false, position: 76, sameSource: true, muted: false, playing: true });
 });
 
 test('metadata advertises actual full-resolution pixels and their correct image type', async ({ page }) => {
@@ -159,13 +193,14 @@ test('iOS automatically advances a queue on the same unlocked audio element', as
     const path = '/src/lib/audio/PlayerEngine.ts'; const engine = (await import(path)).playerEngine;
     const audios = (window as any).__mediaAudios;
     const first = audios.at(-1), count = audios.length;
+    first.ended = true;
     first.dispatchEvent(new Event('ended'));
-    await Promise.resolve(); await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 20));
     return { same: first === audios.at(-1), addedPlayers: audios.length - count,
       nextId: engine.getState().currentTrack?.id };
   });
   expect(result).toEqual({ same: true, addedPlayers: 0, nextId: tracks[1].id });
-  await expect.poll(() => page.evaluate(async () => { const path='/src/lib/audio/PlayerEngine.ts'; return {playing:(await import(path)).playerEngine.getState().isPlaying,native:navigator.mediaSession.playbackState}; })).toEqual({playing:true,native:'none'});
+  await expect.poll(() => page.evaluate(async () => { const path='/src/lib/audio/PlayerEngine.ts'; return (await import(path)).playerEngine.getState().isPlaying; })).toBe(true);
 });
 
 test('iOS interface sounds never create a competing audio session', async ({ page }) => {
@@ -186,6 +221,7 @@ test('iOS repeated lock-screen taps cannot accumulate queue changes while switch
     engine.setQueue(queue, queue[0]);
     const handlers = (window as any).__mediaHandlers;
     handlers.nexttrack(); handlers.nexttrack(); handlers.previoustrack();
+    await new Promise(resolve => setTimeout(resolve, 20));
     return engine.getState().currentTrack?.id;
   }, tracks);
   expect(result).toBe(tracks[1].id);
@@ -254,7 +290,7 @@ test('iOS long-pause remote Play reaches the attached native source before suspe
  expect(result).toEqual({plays:1,reads:0,sameSource:true,position:47});
 });
 
-test('iOS long-pause Play reconnects an expired MP3 stream at its saved position on the same native element', async ({page})=>{
+test('iOS long-pause Play opens the timeline at its saved position when the source has failed', async ({page})=>{
  await start(page);
  await page.evaluate(()=>{
   const audio=(window as any).__mediaAudios.at(-1);audio.currentTime=47;audio.dispatchEvent(new Event('timeupdate'));
@@ -263,7 +299,8 @@ test('iOS long-pause Play reconnects an expired MP3 stream at its saved position
  const before=await page.evaluate(()=>({src:(window as any).__mediaAudios.at(-1).src,count:(window as any).__mediaAudios.length,paused:navigator.mediaSession.playbackState}));
  expect(before.paused).not.toBe('playing');
  await page.evaluate(async()=>{const p='/src/lib/audio/PlayerEngine.ts';const engine=(await import(p)).playerEngine;(engine as any).pausedAt=Date.now()-120_000;(window as any).__resumeAudio=(engine as any).audio;(engine as any).audio.error={code:2};Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});(window as any).__mediaHandlers.play();});
- await expect.poll(()=>page.evaluate(()=>(window as any).__mediaAudios.at(-1).src)).toContain('start=47');
+ await expect.poll(()=>page.evaluate(()=>(window as any).__mediaAudios.at(-1).currentTime)).toBe(47);
+ expect(await page.evaluate(()=>(window as any).__mediaAudios.at(-1).src)).toContain('/source');
  const result=await page.evaluate(async()=>{const p='/src/lib/audio/PlayerEngine.ts';const engine=(await import(p)).playerEngine;return{same:(engine as any).audio===(window as any).__resumeAudio,count:(window as any).__mediaAudios.length,position:engine.getState().currentTime,id:engine.getState().currentTrack.id};});
  expect(result.same).toBe(true);expect(result.count).toBe(before.count);expect(result.position).toBe(47);expect(result.id).toBe(tracks[0].id);
 });
@@ -281,7 +318,7 @@ test('iOS restores the paused song position after the page is discarded without 
  await start(page);await page.evaluate(()=>{const audio=(window as any).__mediaAudios.at(-1);audio.currentTime=67;audio.dispatchEvent(new Event('timeupdate'));(window as any).__mediaHandlers.pause();});
  await page.reload();await expect(page.locator('#bottom-player-bar')).toBeVisible();
  const result=await page.evaluate(async()=>{const p='/src/lib/audio/PlayerEngine.ts';const engine=(await import(p)).playerEngine;return{time:engine.getState().currentTime,playing:engine.getState().isPlaying,id:engine.getState().currentTrack?.id};});expect(result.time).toBe(67);expect(result.playing).toBe(false);expect(result.id).toBe(tracks[0].id);
- await page.evaluate(()=>(window as any).__mediaHandlers.play());await expect.poll(()=>page.evaluate(()=>(window as any).__mediaAudios.at(-1).src)).toContain('start=67');
+ await page.evaluate(()=>(window as any).__mediaHandlers.play());await expect.poll(()=>page.evaluate(()=>(window as any).__mediaAudios.at(-1).currentTime)).toBe(67);
 });
 
 
@@ -294,37 +331,151 @@ test('iOS repeated lock-screen Play and session refresh never fake a pause or st
 });
 
 
-test('iOS recap counts completed songs, never starts, skips, pauses or duplicate endings',async({page})=>{
- await start(page);
- const history=()=>page.evaluate(async()=>{const p='/src/lib/db.ts';return(await import(p)).dbService.getPlayHistory();});
- expect(await history()).toHaveLength(0);
- await page.evaluate(()=>(window as any).__mediaHandlers.nexttrack());
- await expect.poll(()=>page.evaluate(async()=>{const p='/src/lib/audio/PlayerEngine.ts';return(await import(p)).playerEngine.getState().isPlaying;})).toBe(true);
- await page.evaluate(()=>(window as any).__mediaHandlers.pause());expect(await history()).toHaveLength(0);
- await page.evaluate(()=>(window as any).__mediaHandlers.play());
- await page.evaluate(()=>{const a=(window as any).__mediaAudios.at(-1);a.currentTime=180;a.dispatchEvent(new Event('ended'));});
- await expect.poll(async()=>(await history()).length).toBe(1);
- expect((await history())[0].trackId).toBe(tracks[1].id);
- await page.evaluate(()=>(window as any).__mediaAudios.at(-1).dispatchEvent(new Event('ended')));
- expect(await history()).toHaveLength(1);
+const history = (page:Page) => page.evaluate(async()=>{
+  const path='/src/lib/db.ts';
+  return (await import(path)).dbService.getPlayHistory();
 });
 
-test('iOS recap excludes early EOF and previews but counts every completed repeat',async({page})=>{
- await start(page);
- await page.evaluate(async()=>{const p='/src/lib/audio/PlayerEngine.ts';const e=(await import(p)).playerEngine;e.setRepeatMode('one');const a=(window as any).__mediaAudios.at(-1);a.currentTime=30;a.dispatchEvent(new Event('ended'));});
- const history=()=>page.evaluate(async()=>{const p='/src/lib/db.ts';return(await import(p)).dbService.getPlayHistory();});
- expect(await history()).toHaveLength(0);
- for(let i=1;i<=2;i++){
-  await page.evaluate(()=>{const a=(window as any).__mediaAudios.at(-1);a.currentTime=180;a.dispatchEvent(new Event('ended'));});
-  await expect.poll(async()=>(await history()).length).toBe(i);
- }
- await page.evaluate(async track=>{const p='/src/lib/audio/PlayerEngine.ts';const e=(await import(p)).playerEngine;await e.previewTrack(track);const a=(window as any).__mediaAudios.at(-1);a.currentTime=180;a.dispatchEvent(new Event('ended'));},tracks[1]);
- expect(await history()).toHaveLength(2);
+async function listenFor(page:Page, seconds:number) {
+  await page.evaluate(seconds=>{
+    const fixture=window as any;
+    if(fixture.__recapTime===undefined){
+      fixture.__recapTime=performance.now();
+      Object.defineProperty(performance,'now',{value:()=>fixture.__recapTime});
+    }
+    const audio=fixture.__mediaAudios.at(-1);
+    audio.dispatchEvent(new Event('timeupdate'));
+    fixture.__recapTime+=seconds*1000;
+    audio.currentTime+=seconds;
+    audio.dispatchEvent(new Event('timeupdate'));
+  },seconds);
+}
+
+test('iOS recap counts before the song ends and ignores time skipped by seeking',async({page})=>{
+  await start(page);
+  await listenFor(page,10);
+  await page.evaluate(async()=>{
+    const path='/src/lib/audio/PlayerEngine.ts';
+    (await import(path)).playerEngine.seek(100);
+  });
+  expect(await history(page)).toHaveLength(0);
+  await expect.poll(()=>page.evaluate(async()=>{
+    const path='/src/lib/audio/PlayerEngine.ts';
+    return (await import(path)).playerEngine.getState().isPlaying;
+  })).toBe(true);
+  await listenFor(page,20);
+  expect(await history(page)).toHaveLength(0);
+  await listenFor(page,.5);
+  await expect.poll(async()=>(await history(page)).length).toBe(1);
+  await page.evaluate(()=>(window as any).__mediaHandlers.nexttrack());
+  await expect(page.getByRole('button',{name:/Open player for Second song/})).toBeVisible();
+  expect((await history(page))[0].trackId).toBe(tracks[0].id);
+  await page.getByRole('navigation',{name:/^(Main|Desktop) navigation$/}).getByRole('button',{name:'Home',exact:true}).click();await page.getByRole('button',{name:/Listening Recap/}).click();await page.getByRole('button',{name:'My recap'}).click();
+  await expect(page.locator('.recap-edition-daily .recap-edition-totals')).toContainText('1');
 });
 
+test('iOS recap adds listening across a pause and counts each repeat once',async({page})=>{
+  await start(page);
+  await listenFor(page,17);
+  await page.evaluate(()=>{
+    const fixture=window as any;
+    fixture.__mediaHandlers.pause();
+    fixture.__recapTime+=60000;
+  });
+  expect(await history(page)).toHaveLength(0);
+  await page.evaluate(()=>(window as any).__mediaHandlers.play());
+  await expect(page.locator('.mini-play')).toHaveAttribute('aria-label','Pause');
+  await listenFor(page,14);
+  await expect.poll(async()=>(await history(page)).length).toBe(1);
+  await page.evaluate(async()=>{
+    const path='/src/lib/audio/PlayerEngine.ts';
+    const {playerEngine}=await import(path);
+    playerEngine.setRepeatMode('one');
+    const audio=(window as any).__mediaAudios.at(-1);
+    audio.dispatchEvent(new Event('ended'));
+  });
+  await expect(page.locator('.mini-play')).toHaveAttribute('aria-label','Pause');
+  await listenFor(page,31);
+  await expect.poll(async()=>(await history(page)).length).toBe(2);
+});
 
-test('iOS natural completion still counts when native pause arrives before ended',async({page})=>{
- await start(page,1);
- await page.evaluate(()=>{const a=(window as any).__mediaAudios.at(-1);a.currentTime=180;a.ended=true;a.pause();a.dispatchEvent(new Event('ended'));});
- await expect.poll(()=>page.evaluate(async()=>{const p='/src/lib/db.ts';return(await(await import(p)).dbService.getPlayHistory()).length;})).toBe(1);
+test('iOS previews and an early EOF under 30 seconds stay out of recap',async({page})=>{
+  await start(page);
+  await listenFor(page,8);
+  await page.evaluate(()=>{
+    const audio=(window as any).__mediaAudios.at(-1);
+    audio.currentTime=180;
+    audio.dispatchEvent(new Event('ended'));
+  });
+  expect(await history(page)).toHaveLength(0);
+  await page.evaluate(async()=>{
+    const path='/src/lib/audio/PlayerEngine.ts';
+    await (await import(path)).playerEngine.previewTrack({
+      id:'ytm:previewtest',source:'ytmusic',sourceId:'previewtest',
+      cloudKey:'ytmusic://previewtest',title:'Preview fixture',artist:'Artist',album:'Album',duration:90,
+    });
+  });
+  await listenFor(page,31);
+  expect(await history(page)).toHaveLength(0);
+});
+
+test('iOS seek slider commits the released position to the existing native stream', async ({ page }) => {
+  await page.setViewportSize({width:402,height:874});
+  await start(page);
+  await page.evaluate(() => {
+    const audio = (window as any).__mediaAudios.at(-1);
+    audio.currentTime = 16;
+    audio.dispatchEvent(new Event('timeupdate'));
+  });
+  await page.getByRole('button',{name:'Open player for First song'}).click();
+  const slider = page.getByRole('dialog',{name:'Now playing'}).getByRole('slider',{name:'Seek'});
+  await slider.click({trial:true});
+  const bounds = (await slider.boundingBox())!;
+  const original = await page.evaluate(() => (window as any).__mediaAudios.at(-1).src);
+  await page.mouse.move(bounds.x + bounds.width * .25, bounds.y + bounds.height / 2);
+  await page.mouse.down();
+  expect(await page.evaluate(() => {
+    const audio = (window as any).__mediaAudios.at(-1);
+    return { paused:audio.paused, muted:audio.muted, src:audio.src };
+  })).toEqual({paused:false,muted:false,src:original});
+  await page.mouse.move(bounds.x + bounds.width * .76, bounds.y + bounds.height / 2, {steps:4});
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => {
+    const audio = (window as any).__mediaAudios.at(-1);
+    return audio.currentTime;
+  })).toBeGreaterThan(120);
+  await expect.poll(() => page.evaluate(() => {
+    const audio = (window as any).__mediaAudios.at(-1);
+    return audio.paused || audio.muted;
+  })).toBe(false);
+  expect(await page.evaluate(()=>(window as any).__mediaAudios.at(-1).src)).toBe(original);
+});
+
+test('iOS local seeks remain silent through stale events until audio reaches the target', async ({ page }) => {
+  await start(page);
+  const result = await page.evaluate(async () => {
+    const path = '/src/lib/audio/PlayerEngine.ts';
+    const engine = (await import(path)).playerEngine;
+    const audio = (window as any).__mediaAudios.at(-1);
+    (engine as any).state.playbackSource = 'local';
+    (engine as any).nativeOnlineStream = false;
+    let position = 19;
+    let target = position;
+    const playedAt: number[] = [];
+    const play = audio.play.bind(audio);
+    audio.play = () => { playedAt.push(position); return play(); };
+    audio.duration = 180;
+    Object.defineProperty(audio,'currentTime',{ get:() => position, set:value => { target = value; audio.seeking = true; } });
+    engine.seek(90);
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('playing'));
+    audio.dispatchEvent(new Event('seeked'));
+    audio.dispatchEvent(new Event('canplay'));
+    const beforeTarget = {paused:audio.paused,muted:audio.muted,played:[...playedAt],shown:engine.getState().currentTime};
+    position = target;
+    audio.dispatchEvent(new Event('seeked'));
+    await Promise.resolve();
+    return {beforeTarget,playedAt,muted:audio.muted,paused:audio.paused};
+  });
+  expect(result).toEqual({beforeTarget:{paused:true,muted:true,played:[],shown:90},playedAt:[90],muted:false,paused:false});
 });

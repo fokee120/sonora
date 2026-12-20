@@ -486,7 +486,7 @@
   align-items: stretch;
   justify-content: stretch;
 }
-:root[data-style='comics'] .has-lyrics .player-primary-panel { min-height: 510px; gap: 9px; }
+:root[data-style='comics'] .player-with-preview .player-primary-panel { min-height: 510px; gap: 9px; }
 :root[data-style='comics'] .player-song-heading {
   padding: 8px 9px 6px;
   gap: 8px;
@@ -553,15 +553,15 @@
 }
 @media (orientation: landscape) and (max-height: 540px) {
   :root[data-style='comics'] .now-playing-content,
-  :root[data-style='comics'] .has-lyrics .player-primary-panel {
+  :root[data-style='comics'] .player-with-preview .player-primary-panel {
     max-width: none;
     grid-template-columns: minmax(0,1.15fr) minmax(226px,.85fr);
     grid-template-rows: 42px minmax(0,auto) minmax(0,1fr);
     column-gap: 14px;
   }
-  :root[data-style='comics'] .now-playing-content:not(.has-lyrics),
-  :root[data-style='comics'] .has-lyrics .player-primary-panel { display: grid; }
-  :root[data-style='comics'] .has-lyrics .player-primary-panel { min-height: 266px; }
+  :root[data-style='comics'] .now-playing-content:not(.player-with-preview),
+  :root[data-style='comics'] .player-with-preview .player-primary-panel { display: grid; }
+  :root[data-style='comics'] .player-with-preview .player-primary-panel { min-height: 266px; }
   :root[data-style='comics'] .player-art-stage { grid-row: 2/4; align-self: stretch; min-height: 0; }
   :root[data-style='comics'] .player-console { grid-column: 2; grid-row: 3; justify-content: space-evenly; }
 }
@@ -714,7 +714,7 @@
   --comic-muted: #e0d6c4;
 }
 
-:root[data-style='comics']:not([data-photo='true']) .page-pane,
+:root[data-style='comics']:not([data-photo='true']) :is(.page-pane,.page-backdrop),
 :root[data-style='comics'] :is(.player-sheet,.comic-immersive) {
   background: var(--scrap-dots),
     linear-gradient(109deg,transparent 64%,#1767b533 64.3% 84%,#0b1428 84.4%),

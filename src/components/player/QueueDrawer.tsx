@@ -1,3 +1,4 @@
+import { GothamLineup } from '../common/Gotham.js';
 import {useApp} from '../../context/AppContext.js';
 import React from 'react';
 import { X, Trash2, Play, ListMusic } from 'lucide-react';
@@ -30,6 +31,7 @@ function QueueContent({onClose}: {onClose: () => void}) {
       <header className="queue-header"><div><ListMusic size={20}/><h2>Play Queue</h2><span>{upcoming.length}</span></div><button className="player-icon" aria-label="Close queue" onClick={onClose}><X size={21}/></button></header>
       {currentTrack&&<section className="queue-current"><span className="eyebrow">Now playing</span><div><Artwork track={currentTrack}/><span><strong>{currentTrack.title}</strong><small>{currentTrack.artist}</small></span></div></section>}
       <div className="queue-scroll">
+        <GothamLineup/>
         {!!upcoming.length&&<div className="queue-tools"><p>Your picks play first.</p><button className="text-button" title="Clear upcoming queue" onClick={clearQueue}><Trash2 size={14}/>Clear upcoming</button></div>}
         {sections.map(section=>!!section.items.length&&<section className="queue-section" key={section.title} aria-label={section.title}><h3>{section.title}{section.manual&&<span>Added by you</span>}</h3>{section.items.map((item,index)=>row(item,section.manual?index:sections[0].items.length+index))}</section>)}
         {!upcoming.length&&<div className="queue-empty"><ListMusic size={30}/><h3>A little room for more.</h3><p>Swipe a song right or use its menu to add it here.</p></div>}

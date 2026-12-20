@@ -5,6 +5,7 @@ export type SongLyrics={plain:string;lines:{time:number;text:string}[]};
 export function parseLyrics(text:string):SongLyrics{const lines:SongLyrics['lines']=[];for(const row of text.split(/\r?\n/)){const stamps=[...row.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)],words=row.replace(/\[[^\]]*\]/g,'').trim();for(const stamp of stamps)lines.push({time:Number(stamp[1])*60+Number(stamp[2]),text:words});}lines.sort((a,b)=>a.time-b.time);return {plain:lines.length?lines.map(l=>l.text).join('\n'):text,lines};}
 const pending=new Map<string,Promise<SongLyrics|null>>();
 export async function ensureSongLyrics(track:Track):Promise<SongLyrics|null>{
+ if(track.source==='podcast')return null;
  const key='lyrics:v1:'+track.id;
  if(track.lyrics?.trim()){const value=parseLyrics(track.lyrics);await dbService.setSetting(key,{value,at:Date.now(),providers:2});return value;}
  const saved=await dbService.getSetting<{value:SongLyrics|null;at:number;providers?:number}|null>(key,null);

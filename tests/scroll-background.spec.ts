@@ -1,9 +1,11 @@
 import {test,expect} from '@playwright/test';
 test.use({serviceWorkers:'block',reducedMotion:'reduce',viewport:{width:393,height:852}});
 for(const theme of ['gotham','notebook'])test(theme+' scenery moves exactly with page scroll without fixed/local attachments',async({page})=>{
- await page.route('**/api/**',r=>r.fulfill({json:{status:'ok',tracks:[],albums:[],artists:[],user:null,authRequired:false}}));await page.goto('/');
+ await page.route('**/api/**',r=>r.fulfill({json:r.request().url().includes('/account/session')?{profile:{uid:'fixture'},expiresAt:Date.now()+86400000}:{status:'ok',tracks:[],albums:[],artists:[],user:null,authRequired:false}}));await page.goto('/');await expect(page.getByRole('navigation')).toBeVisible();
  await page.evaluate(async theme=>{const p='/src/lib/appearance.ts';(await import(p)).chooseTheme(theme);},theme);
  await page.getByRole('button',{name:'Settings',exact:true}).click();
+ await page.getByRole('button',{name:'Appearance',exact:true}).click();
+ await expect(page.locator('.theme-studio')).toBeVisible();
  const canvas=page.locator('#main-content-scroll .page-canvas');
  const before=await canvas.evaluate(e=>({y:e.getBoundingClientRect().top,height:e.getBoundingClientRect().height,background:getComputedStyle(e,'::before').backgroundImage,attachment:getComputedStyle(e,'::before').backgroundAttachment,transform:getComputedStyle(e,'::before').transform,panePadding:getComputedStyle(e.parentElement!).paddingTop}));
  expect(before.background).not.toBe('none');expect(before.attachment.split(',').every(value=>value.trim()==='scroll')).toBe(true);expect(before.transform).toBe('none');expect(before.panePadding).toBe('0px');

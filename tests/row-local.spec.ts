@@ -161,3 +161,65 @@ test.describe('song picker on iPhone 16 Pro', () => {
   await expect(page.getByRole('button', { name: 'Manage playlists for Song 0', exact: true })).toBeVisible();
  });
 });
+
+test('large playlists keep a bounded row window and prepare small covers before the next screen', async ({ page, context }) => {
+  const loadedCovers = new Set<string>();
+  await context.route('https://lh3.googleusercontent.com/**', route => {
+    loadedCovers.add(route.request().url());
+    return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="teal"/></svg>' });
+  });
+  await page.evaluate(async () => {
+    const path = '/src/lib/db.ts';
+    const { dbService } = await import(path);
+    const tracks = Array.from({ length: 800 }, (_, index) => {
+      const sourceId = 'wide' + String(index).padStart(7, '0');
+      return {
+        id: 'ytm:' + sourceId, source: 'ytmusic', sourceId, cloudKey: 'ytmusic://' + sourceId,
+        title: 'Long playlist song ' + index, artist: 'Fixture artist', duration: 180,
+        artworkUrl: 'https://lh3.googleusercontent.com/sonora-row-' + index + '=w1200-h1200-l90-rj',
+      };
+    });
+    await dbService.saveTracks(tracks);
+    await dbService.savePlaylist({ id: 'wide-list', title: 'Long playlist', artworkUrl: '/icon.svg', trackIds: tracks.map(track => track.id), createdAt: 3, updatedAt: 3 });
+  });
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Library', exact: true }).click();
+  await page.locator('#library-view').getByRole('button', { name: /^Long playlist Playlist/ }).click();
+  const playlist = page.locator('#playlist-detail-view');
+  const scroll = page.locator('#main-content-scroll');
+  const slots = playlist.locator('.track-row-slot');
+  await expect(slots).toHaveCount(800);
+  await expect(slots.first().locator('.track-row')).toBeAttached();
+
+  const preparedBelow = await playlist.evaluate(view => {
+    const visibleBottom = view.closest('.main-scroll')!.getBoundingClientRect().bottom;
+    return [...view.querySelectorAll('.track-row')].filter(row => row.getBoundingClientRect().top > visibleBottom + 600).length;
+  });
+  expect(preparedBelow).toBeGreaterThan(0);
+  const firstCover = slots.first().locator('.track-row img');
+  await expect(firstCover).toHaveAttribute('src', /=w144-h144-l90-rj$/);
+  const thumbnail = (await firstCover.getAttribute('src'))!;
+  await expect.poll(() => loadedCovers.has(thumbnail)).toBe(true);
+  expect(await playlist.locator('.track-row').count()).toBeLessThan(65);
+
+  const jump = await playlist.evaluate(view => {
+    const pane = view.closest<HTMLElement>('.main-scroll')!;
+    const slot = view.querySelectorAll<HTMLElement>('.track-row-slot')[530];
+    const title = slot.getAttribute('data-row-title');
+    pane.scrollTop += slot.getBoundingClientRect().top - pane.getBoundingClientRect().top - 90;
+    return { title, immediateText: getComputedStyle(slot, '::before').content };
+  });
+  expect(jump.title).toMatch(/^Long playlist song \d+$/);
+  expect(jump.immediateText).toContain(jump.title!);
+  const landed = slots.nth(530).getByRole('group', { name: jump.title! + ' by Fixture artist' });
+  await expect(landed).toBeInViewport();
+  const landedCover = landed.locator('img');
+  await expect(landedCover).toHaveAttribute('src', /=w144-h144-l90-rj$/);
+  const jumpedThumbnail = (await landedCover.getAttribute('src'))!;
+  await expect.poll(() => loadedCovers.has(jumpedThumbnail)).toBe(true);
+  expect(loadedCovers.has(jumpedThumbnail.replace('w144-h144', 'w1200-h1200'))).toBe(false);
+  await expect(slots.first().locator('.track-row')).toHaveCount(0);
+  await expect(slots.last().locator('img')).toHaveCount(0);
+  expect(await playlist.locator('.track-row').count()).toBeLessThan(65);
+  expect(await scroll.evaluate(pane => pane.scrollTop)).toBeGreaterThan(20_000);
+});

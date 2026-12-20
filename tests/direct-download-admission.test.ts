@@ -124,3 +124,57 @@ test('download admission remains occupied during response streaming and releases
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('a cleanup failure preserves the completed download status', { timeout: 5000 }, async t => {
+  const original = directDownloader.download;
+  const root = await mkdtemp(resolve('.sonora/admission-cleanup-'));
+  const path = join(root, 'audio.webm');
+  const audio = 'fixture audio';
+  await writeFile(path, audio);
+  const cleanupStarted = deferred(), releaseCleanup = deferred(), cleanupLogged = deferred();
+  const warning = t.mock.method(console, 'warn', () => { cleanupLogged.resolve(); });
+  let downloads = 0;
+  directDownloader.download = async () => {
+    const first = ++downloads === 1;
+    return {
+      path, duration: 1, size: Buffer.byteLength(audio),
+      dispose: async () => {
+        if (!first) return;
+        cleanupStarted.resolve();
+        await releaseCleanup.promise;
+        throw Object.assign(new Error('Test file could not be removed'), { code: 'EPERM' });
+      },
+    };
+  };
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/api/ytmusic';
+  const request = '12345678-1234-4234-8234-444444444444';
+  const query = 'session=cleanup&requestId=' + request;
+  const url = base + '/download/abcdefghijk?' + query;
+  const progress = async () => (await fetch(base + '/download-status/' + request + '?session=cleanup')).json();
+
+  try {
+    const response = await fetch(url);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), audio);
+    await cleanupStarted.promise;
+    assert.equal((await progress()).phase, 'completed');
+    assert.equal((await progress()).progress, 100);
+
+    releaseCleanup.resolve();
+    await cleanupLogged.promise;
+    assert.equal(warning.mock.callCount(), 1);
+    assert.equal((await progress()).phase, 'completed');
+
+    const subsequent = await fetch(url);
+    assert.equal(subsequent.status, 200);
+    assert.equal(await subsequent.text(), audio);
+  } finally {
+    releaseCleanup.resolve();
+    directDownloader.download = original;
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});

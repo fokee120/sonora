@@ -92,6 +92,86 @@ async function saveAlbum(page: Page) {
   await expect(page.getByRole('button', { name: 'In Library', exact: true })).toBeVisible();
 }
 
+async function swipeFromLeft(page: Page, dx = 140, dy = 0, during?: () => Promise<void>) {
+  const pane = (await page.locator('#main-content-scroll').boundingBox())!;
+  const input = await page.context().newCDPSession(page);
+  try {
+    const start = { x: pane.x + 16, y: pane.y + 140 };
+    await input.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
+    for (const progress of [.1, .3, .7, 1]) {
+      const point = { x: start.x + dx * progress, y: start.y + dy * progress };
+      await input.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point] });
+    }
+    await during?.();
+    await input.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await input.detach();
+  }
+}
+
+test('catalog detail tabs reflect their origin and touch back returns to the previous screen', async ({ page, context }, testInfo) => {
+  await mockService(context, remoteLibrary());
+  await page.goto('/');
+  await saveAlbum(page);
+  const mobile = page.getByRole('navigation', { name: 'Main navigation' });
+  const album = page.locator('#album-detail-view');
+  const artist = page.locator('#artist-detail-view');
+  const currentTab = (name: string) => expect(mobile.getByRole('button', { name, exact: true })).toHaveAttribute('aria-current', 'page');
+
+  await currentTab('Search');
+  await page.setViewportSize({ width: 1280, height: 874 });
+  const desktop = page.getByRole('navigation', { name: 'Desktop navigation' });
+  await expect(desktop.getByRole('button', { name: 'Search', exact: true })).toHaveAttribute('aria-current', 'page');
+  await page.setViewportSize({ width: 402, height: 874 });
+
+  await swipeFromLeft(page, 15, 120);
+  await expect(album).toBeVisible();
+  await swipeFromLeft(page);
+  await expect(page.getByRole('searchbox')).toHaveValue(release.title);
+  await expect(page.locator('#search-view').getByRole('button', { name: 'Albums', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await page.locator('#search-view .catalog-card').filter({ hasText: release.title }).tap();
+  await album.getByRole('button', { name: release.artist + ' ↗', exact: true }).tap();
+  await expect(artist).toBeVisible();
+  await currentTab('Search');
+  const originalArtist = (await artist.elementHandle())!;
+  await page.setViewportSize({ width: 402, height: 650 });
+  const releaseCard = artist.getByRole('button', { name: new RegExp(release.title) });
+  await releaseCard.scrollIntoViewIfNeeded();
+  const artistScroll = await page.locator('#main-content-scroll').evaluate(pane => pane.scrollTop);
+  expect(artistScroll).toBeGreaterThan(0);
+  await releaseCard.tap();
+  await expect(album.getByRole('button', { name: 'Back to artist', exact: true })).toBeVisible();
+  const artistPreview = page.locator('main[data-route-view="artist"][aria-hidden="true"]');
+  await expect(artistPreview).toHaveCSS('visibility', 'hidden');
+  await swipeFromLeft(page, 140, 0, async () => {
+    await expect(artistPreview).toHaveClass(/gesture-preview/);
+    await expect(artistPreview).toHaveCSS('visibility', 'visible');
+    await expect(artistPreview).toHaveCSS('clip-path', /^inset\(0px [1-9]/);
+    await expect(artistPreview.locator('h1')).toHaveText(release.artist);
+    expect(await artistPreview.evaluate(pane => pane.scrollTop)).toBe(artistScroll);
+    await page.screenshot({ path: testInfo.outputPath('artist-during-swipe.png') });
+  });
+  await expect(artist).toBeVisible();
+  expect(await originalArtist.evaluate(element => element === document.querySelector('#artist-detail-view'))).toBe(true);
+  expect(await page.locator('#main-content-scroll').evaluate(pane => pane.scrollTop)).toBe(artistScroll);
+  await swipeFromLeft(page);
+  await expect(album.getByRole('button', { name: 'Back to Search', exact: true })).toBeVisible();
+  await swipeFromLeft(page);
+  await expect(page.getByRole('searchbox')).toHaveValue(release.title);
+
+  await library(page);
+  await page.getByRole('tab', { name: 'Albums' }).tap();
+  await page.getByRole('tabpanel', { name: 'Albums' }).getByRole('button', { name: new RegExp(release.title) }).tap();
+  await expect(album).toBeVisible();
+  await currentTab('Library');
+  await page.setViewportSize({ width: 1280, height: 874 });
+  await expect(desktop.getByRole('button', { name: 'Library', exact: true })).toHaveAttribute('aria-current', 'page');
+  await page.setViewportSize({ width: 402, height: 874 });
+  await swipeFromLeft(page);
+  await expect(page.getByRole('tab', { name: 'Albums' })).toHaveAttribute('aria-selected', 'true');
+});
+
 test('saving a release creates a separate album with the full original track list and syncs it', async ({ page, context, browser }) => {
   const remote = remoteLibrary();
   await mockService(context, remote);
@@ -233,4 +313,39 @@ test('the expanded player clears the status bar and opens the current album from
   await expect(player).toHaveCount(0);
   await expect(page.getByRole('heading', { name: release.title })).toBeVisible();
   await expect(page.locator('.mini-track')).toContainText('First Impression');
+});
+
+test('an incomplete album response offers retry and the recovered tracks are cached', async ({ page, context }) => {
+  const remote = remoteLibrary();
+  await mockService(context, remote);
+  await page.route('**/api/ytmusic/browse/' + release.browseId, route =>
+    route.fulfill({ json: { ...release, kind: 'album', songs: [], albums: [] } }), { times: 1 });
+
+  await page.goto('/');
+  await openFromSearch(page);
+  const album = page.locator('#album-detail-view');
+  await expect(album.getByRole('alert')).toContainText('album');
+  await album.getByRole('button', { name: 'Try again' }).click();
+  await expect(album.getByRole('button', { name: 'Play', exact: true })).toBeEnabled();
+  await expect(album.locator('.track-row-slot')).toHaveCount(1);
+  await page.reload();
+  await openFromSearch(page);
+  await expect(album.locator('.track-row-slot')).toHaveCount(1);
+  expect(remote.browseCalls).toEqual(['first']);
+});
+
+test('a previously cached album with no tracks is recovered on open', async ({ page, context }) => {
+  const remote = remoteLibrary();
+  await mockService(context, remote);
+  await page.goto('/');
+  await page.evaluate(async release => {
+    const modulePath = '/src/lib/db.ts';
+    const { dbService } = await import(modulePath);
+    await dbService.setSetting('catalog:page:' + release.browseId + ':', {
+      ...release, kind: 'album', songs: [], albums: [], cachedAt: Date.now(),
+    });
+  }, release);
+  await openFromSearch(page);
+  await expect(page.locator('#album-detail-view .track-row-slot')).toHaveCount(1);
+  expect(remote.browseCalls).toEqual(['first']);
 });
