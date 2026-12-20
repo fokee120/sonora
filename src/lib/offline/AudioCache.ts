@@ -4,6 +4,7 @@ import { getConnectionState, subscribeConnection, isServerOnline } from '../serv
 import { cacheArtwork } from '../artwork.js';
 import { playbackPriorityTrack, subscribePlaybackPriority } from '../audio/playbackPriority.js';
 import type { Track } from '../../types/index.js';
+import { LOCAL_ONLY } from '../localOnly.js';
 type CacheMeta = { trackId: string; size: number; cachedAt: number; lastPlayedAt: number; asset?: string; expires?: number };
 const META_KEY = 'auto_audio_prefix_metadata_v3';
 const LIMIT_KEY = 'audio_cache_gb';
@@ -402,6 +403,7 @@ class AudioCache {
     }
 
     private async pump() {
+        if (LOCAL_ONLY) return; // prefix cache dropped in local-only; native player buffers
         await this.ready;
         while (this.admission) await this.admission;
         while (this.active.size < 2 && this.limit && isServerOnline() && !playbackPriorityTrack()) {

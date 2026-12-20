@@ -7,6 +7,7 @@ import {useServerOnline} from '../../hooks/useNetworkState.js';
 import {usePlayer} from '../../hooks/usePlayer.js';
 import type {TogetherAction} from '../../lib/audio/listenTogetherTypes.js';
 import './listen-together.css';
+import {LOCAL_ONLY} from '../../lib/localOnly.js';
 
 let open = false;
 const listeners = new Set<() => void>();
@@ -18,6 +19,7 @@ export function ListenTogetherButton({labelled, mobileOnly, activeOnly}: {
 }) {
   const state = useListenTogether();
   const account = useCloudAccount();
+  if (LOCAL_ONLY) return null;
   const online = useServerOnline();
   if ((!online && !state?.room) || !account.authenticated || (activeOnly && !state?.room && !state?.invitations.length)) return null;
   const invites = state?.invitations.length || 0;
@@ -33,6 +35,7 @@ export function ListenTogetherButton({labelled, mobileOnly, activeOnly}: {
 
 export function ListenTogetherPanel() {
   const shown = useSyncExternalStore(subscribe, () => open);
+  if (LOCAL_ONLY) return null;
   const state = useListenTogether();
   const player = usePlayer({progress: false, subscribeQueue: false});
   const [busy, setBusy] = useState(false);

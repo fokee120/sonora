@@ -6,6 +6,7 @@ import {isThemeStudioPreview} from './appearance.js';
 import {isServerOnline} from './serverConnection.js';
 import {notify} from '../components/common/ToastHost.js';
 import type {TogetherAction, TogetherView} from './audio/listenTogetherTypes.js';
+import {LOCAL_ONLY} from './localOnly.js';
 
 let view: TogetherView | null = null;
 let clockOffset = 0;
@@ -242,7 +243,7 @@ function correctPlayback() {
 }
 
 export function initializeListenTogether() {
-  if (started || isThemeStudioPreview) return;
+  if (LOCAL_ONLY || started || isThemeStudioPreview) return;
   started = true;
   window.addEventListener('pagehide', () => { presenceEnabled = false; });
   window.addEventListener('pageshow', () => { presenceEnabled = true; });

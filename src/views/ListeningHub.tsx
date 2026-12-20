@@ -19,6 +19,7 @@ import { createUuid } from '../lib/uuid.js';
 import { listeningReactions, type ListeningAuthor, type ListeningComment, type ListeningPost, type ListeningReaction, type ListeningStamp } from '../lib/listeningFeed.js';
 import { RecapView } from './RecapView.js';
 import './listening-recap.css';
+import { LOCAL_ONLY } from '../lib/localOnly.js';
 
 type Thread = Pick<ListeningPost, 'likes' | 'liked' | 'reaction' | 'reactions' | 'stamps'> & { comments: ListeningComment[] };
 // The choice survives tab and route switches. Reloading starts muted.
@@ -48,7 +49,7 @@ function updateThread(post: ListeningPost, body: { stamp: {id:string;reaction:Li
 
 export function ListeningHubButton() {
   const { navigate } = useApp();
-  return <button type="button" className="player-icon listening-hub-link" title="Listening Recap" aria-label="Listening Recap" onClick={() => navigate({ type: 'recap' })}>
+  return <button type="button" className="player-icon listening-hub-link" title="Listening Recap" aria-label="Listening Recap" onClick={() => navigate(LOCAL_ONLY ? { type: 'recap', tab: 'mine' } : { type: 'recap' })}>
     <ChartNoAxesCombined size={22}/>
   </button>;
 }
@@ -62,7 +63,7 @@ export function ListeningHubNavigation({ tab = 'friends' }: { tab?: 'friends' | 
     initial={reduced ? false : {y:10,opacity:0}} animate={{y:0,opacity:1}} transition={tabSpring}>
     <motion.button type="button" className="listening-nav-home" aria-label="Home" title="Back to Home"
       whileTap={reduced ? undefined : {scale:.92}} onClick={() => navigate({type:'home'})}><House size={21}/></motion.button>
-    {([{id:'friends', label:'Friends', Icon:Headphones},{id:'mine', label:'My recap', Icon:ChartNoAxesCombined}] as const)
+    {(LOCAL_ONLY ? [{id:'mine', label:'My recap', Icon:ChartNoAxesCombined}] as const : [{id:'friends', label:'Friends', Icon:Headphones},{id:'mine', label:'My recap', Icon:ChartNoAxesCombined}] as const)
       .map(({id,label,Icon}) => <motion.button type="button" key={id} className="listening-nav-tab"
         aria-current={tab === id ? 'page' : undefined} whileTap={reduced ? undefined : {scale:.94}}
         onClick={() => { if (tab !== id) navigate({type:'recap',tab:id}); }}>
@@ -75,7 +76,7 @@ export function ListeningHubNavigation({ tab = 'friends' }: { tab?: 'friends' | 
 
 export function ListeningHub({ tab = 'friends' }: { tab?: 'friends' | 'mine' }) {
   const reduced = useReducedMotion();
-  const friends = tab === 'friends';
+  const friends = !LOCAL_ONLY && tab === 'friends';
   const panelMotion = (active: boolean, side: number) => ({
     initial:false as const,
     animate:{opacity:active ? 1 : 0, x:active || reduced ? 0 : side * 24},

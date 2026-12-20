@@ -2,6 +2,7 @@ import {getConnectionState,subscribeConnection} from './serverConnection.js';
 import {useSyncExternalStore} from 'react';
 import {dbService,getDB,setLibraryWriteOwner} from './db.js';
 import {mergePlaylistEdit} from './playlistSync.js';
+import {LOCAL_ONLY} from './localOnly.js';
 type Collections=Record<string,Record<string,any>>;
 type Profile={uid:string;email?:string;displayName?:string;photoURL?:string};
 type AccountAccess='pending'|'approved'|'blocked';
@@ -143,7 +144,8 @@ async function applyRemote(remote: Collections, captured: Collections, uid: stri
  }
  return true;
 }
-export function syncCloudLibrary():Promise<void>{if(runningTask)return runningTask.then(()=>syncCloudLibrary());if(switching)return Promise.resolve();runningTask=performCloudSync().finally(()=>{runningTask=null;});return runningTask;}
+export function syncCloudLibrary():Promise<void>{if(LOCAL_ONLY)return Promise.resolve(); // local-only: library never leaves the device
+if(runningTask)return runningTask.then(()=>syncCloudLibrary());if(switching)return Promise.resolve();runningTask=performCloudSync().finally(()=>{runningTask=null;});return runningTask;}
 export async function beginCloudSignIn(){switching=true;sessionVersion++;if(runningTask)await runningTask;}
 export function finishCloudSignIn(){switching=false;}
 function recheckAccountOwner(uid: string) {
@@ -263,6 +265,7 @@ async function adoptCloudAccount(profile:Profile,expiresAt:number){
  if(reload)location.reload();
 }
 export async function signOutCloud(){
+ if(LOCAL_ONLY)return; // synthetic guest session, nothing to sign out of
  sessionVersion++;
  const restricted=state.access==='pending'||state.access==='blocked';
  let transitionId: string | null = null;
@@ -281,6 +284,17 @@ export async function signOutCloud(){
  }catch(e){switching=false;finishAccountTransition(transitionId);emit({busy:false,status:e instanceof Error?e.message:'Couldn’t sign out.'});}
 }
 export function refreshCloudSession():Promise<void>{
+ if(LOCAL_ONLY){
+  // Synthetic approved guest session, same shape the server returns under
+  // SONORA_DISABLE_AUTH. Everything downstream (SignInGate, PlayerEngine,
+  // owner-guarded writes with owner 'guest') works untouched.
+  if(state.ready&&state.profile?.uid==='guest'&&hasAccountAccess())return Promise.resolve();
+  if(sessionRefresh)return sessionRefresh;
+  sessionRefresh=acceptCloudSession({uid:'guest',displayName:'Guest'},Date.now()+365*24*3600*1000,'approved')
+   .catch(()=>{emit({ready:true,sessionUnavailable:true,status:'Your library is saved on this device.'});})
+   .finally(()=>{sessionRefresh=null;});
+  return sessionRefresh;
+ }
  if(switching||state.busy)return Promise.resolve();
  if(sessionRefresh)return sessionRefresh;
  const version=sessionVersion;
@@ -337,6 +351,7 @@ export function initializeCloudAccount(){
  if(started)return;
  started=true;
  void refreshCloudSession();
+ if(LOCAL_ONLY)return; // no sync timers/listeners without a server
  let timer:ReturnType<typeof setTimeout>|undefined;
  const local=()=>{
   if(applying)return;

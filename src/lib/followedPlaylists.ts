@@ -3,6 +3,7 @@ import { getDB } from './db.js';
 import { profilePlaylistResource } from './profileCache.js';
 import { isServerOnline, subscribeConnection } from './serverConnection.js';
 import type { FollowedPlaylistSource, Playlist, Track } from '../types/index.js';
+import { LOCAL_ONLY } from './localOnly.js';
 
 export type PublishedPlaylist = { id: string; title: string; description?: string; artworkUrl?: string; tracks: Track[] };
 export type PublishedPlaylistResult = { name: string; playlists: PublishedPlaylist[] };
@@ -101,6 +102,7 @@ export function refreshFollowedPlaylist(playlist: Playlist) {
 }
 
 export function watchFollowedPlaylists() {
+  if (LOCAL_ONLY) return () => {}; // local snapshots stay playable; no remote refresh
   let running = false;
   let active = true;
   const refresh = async () => {

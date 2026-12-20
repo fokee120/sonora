@@ -13,6 +13,7 @@ import { Overlay } from '../components/common/Overlay.js';
 import { notify } from '../components/common/ToastHost.js';
 import type { Track, ViewRoute } from '../types/index.js';
 import './ai-chat.css';
+import { LOCAL_ONLY } from '../lib/localOnly.js';
 
 const chatDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const libraryPrompts = ['Find songs for a late-night drive', 'Make me a mellow playlist', 'What’s coming up in my queue?'];
@@ -47,7 +48,7 @@ function ChatSurface({ active, playlistId, popover, store }: Props & { store: Re
   const playlist = findAssistantPlaylist(library, playlistId);
   const popout = Boolean(popover);
   const onClose = popover?.onClose;
-  const iris = settings.iris;
+  const iris = !LOCAL_ONLY && settings.iris; // Iris bridge is server-only
   const ready = iris || Boolean(settings.key && settings.model);
   const discovered = Object.values<CardState>(cards).flatMap(card => card.result?.tracks || []).reverse();
   const byId = new Map<string, Track>([...library.tracks as Track[], ...discovered, ...player.queue.map(item => item.track)].map(track => [track.id, track]));
@@ -97,6 +98,14 @@ function ChatSurface({ active, playlistId, popover, store }: Props & { store: Re
       const messages = transcript.slice(-10).map(({role, content}) => ({role, content: content.slice(0, 1800)}));
       const context = buildMusicContext(library, player, playlist?.id, prompt, discovered, popout && !playlistId);
       const askModel = async (): Promise<AiReply & { source: 'model' }> => {
+        if (LOCAL_ONLY) {
+          const { askAiModelDirect } = await import('../lib/innertube/providers.js');
+          const reply = await askAiModelDirect({
+            provider: settings.provider, model: settings.model, key: settings.key,
+            messages, context, signal,
+          });
+          return { ...reply, source: 'model' };
+        }
         const response = await fetch('/api/ai/chat', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
           body: JSON.stringify({

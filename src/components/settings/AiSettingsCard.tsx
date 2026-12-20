@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ExternalLink, KeyRound, Sparkles } from 'lucide-react';
 import { aiProviders, updateAiSettings, useAiSettings, type AiProvider } from '../../lib/aiSettings.js';
+import { LOCAL_ONLY } from '../../lib/localOnly.js';
 
 export function AiSettingsCard() {
   const settings = useAiSettings();
@@ -23,10 +24,10 @@ export function AiSettingsCard() {
         onClick={() => updateAiSettings({ enabled: !settings.enabled })}><span/></button>
     </div>
     {settings.enabled && <form className="section-stack" onSubmit={submit}>
-      <div className="section-heading"><div><h2>Iris 💘</h2><p>Let Iris, your Muse agent, answer Sonora chat herself — same music actions, no API key needed. Replies can take a minute; if she doesn’t answer, Sonora falls back to the model below when one is saved.</p></div>
+      {!LOCAL_ONLY && <div className="section-heading"><div><h2>Iris 💘</h2><p>Let Iris, your Muse agent, answer Sonora chat herself — same music actions, no API key needed. Replies can take a minute; if she doesn’t answer, Sonora falls back to the model below when one is saved.</p></div>
         <button type="button" className="setting-switch" role="switch" aria-label="Answer with Iris" aria-checked={settings.iris}
           onClick={() => updateAiSettings({ iris: !settings.iris })}><span/></button>
-      </div>
+      </div>}
       <p>Sonora sends your messages and relevant library context to the provider you choose. Your API key stays saved on this device for your Sonora account.</p>
       <label>Provider<select className="settings-input" value={provider} onChange={event => {
         setProvider(event.target.value as AiProvider); setKey(''); setModel(''); setStatus('');

@@ -1,4 +1,5 @@
 import type { ThemeStyle } from './appearance.js';
+import { LOCAL_ONLY } from './localOnly.js';
 
 export type StudioViewport = 'all' | 'phone' | 'desktop';
 export type StudioState = 'normal' | 'hover' | 'focus-visible' | 'active';
@@ -167,6 +168,13 @@ export function getPublishedStudioTheme(base: ThemeStyle) {
 
 export async function fetchPublishedStudio(method: 'GET' | 'PUT' | 'DELETE' = 'GET',
   value?: { theme?: StudioTheme; base?: ThemeStyle; revision: string | null }): Promise<PublishedStudio> {
+  if (LOCAL_ONLY) {
+    // Theme Studio is a server authoring tool; published themes already
+    // cache in localStorage. Read the cache only, never fetch.
+    let themes: StudioTheme[] = [];
+    try { themes = readPublishedStudioThemes(JSON.parse(localStorage.getItem(publishedStudioKey) || 'null')); } catch { /* no cache */ }
+    return { themes, revision: null, canPublish: false, canUseCodex: false };
+  }
   const response = await fetch('/api/theme-studio/published', {
     method, cache: 'no-store', signal:AbortSignal.timeout(8000),
     ...(value && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) }),

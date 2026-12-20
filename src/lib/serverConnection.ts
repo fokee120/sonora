@@ -1,3 +1,4 @@
+import { LOCAL_ONLY } from './localOnly.js';
 type ConnectionState = {isOnline: boolean; isChecking: boolean; lastChecked: number; audioCacheGeneration?: string; publicSongShareOrigin?: string};
 let state: ConnectionState = {isOnline: typeof navigator === 'undefined' || navigator.onLine, isChecking: false, lastChecked: 0};
 const listeners = new Set<() => void>();
@@ -17,7 +18,27 @@ export function markNetworkOffline() {
   cancelProbe();
   publish({isOnline: false, isChecking: false, lastChecked: Date.now()});
 }
+let networkWatchStarted = false;
+function checkLocalConnection(): Promise<boolean> {
+  // Local-only: "online" means the device has internet (navigator.onLine +
+  // Capacitor Network plugin), not that a Sonora server answered.
+  const publishOnline = (online: boolean) =>
+    publish({ isOnline: online, isChecking: false, lastChecked: Date.now() });
+  publishOnline(typeof navigator === 'undefined' || navigator.onLine);
+  if (!networkWatchStarted) {
+    networkWatchStarted = true;
+    window.addEventListener('online', () => publishOnline(true));
+    window.addEventListener('offline', () => publishOnline(false));
+    void import('@capacitor/network').then(async ({ Network }) => {
+      const status = await Network.getStatus().catch(() => null);
+      if (status) publishOnline(status.connected);
+      await Network.addListener('networkStatusChange', (next) => publishOnline(next.connected));
+    }).catch(() => { /* web fallback: navigator.onLine events above */ });
+  }
+  return Promise.resolve(isServerOnline());
+}
 export function checkServerConnection(): Promise<boolean> {
+  if (LOCAL_ONLY) return checkLocalConnection();
   if (pending) return pending;
   const generation = revision, controller = new AbortController(); active = controller;
   publish({isChecking: true});

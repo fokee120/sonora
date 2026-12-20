@@ -6,6 +6,7 @@ import type { PlayerEngine } from './audio/PlayerEngine.js';
 import type { Track } from '../types/index.js';
 import type { DeliveredCommand, PlaybackCommand, PlaybackDevice, PlaybackView, SharedSnapshot } from './audio/sharedPlaybackTypes.js';
 import { activateRemoteMediaSession, closeRemoteMediaSession, updateRemoteMediaSession } from './audio/sharedPlaybackMedia.js';
+import { LOCAL_ONLY } from './localOnly.js';
 
 const deviceId = (() => {
   try {
@@ -356,6 +357,7 @@ function ensureWatch() {
 }
 
 export async function authorizeSharedPlayback() {
+  if (LOCAL_ONLY) return true; // single device, no playback rooms
   if (!hasAccountAccess()) return false;
   if (!isServerOnline()) return true;
   if (!status.ready && canConnect()) await heartbeat();
@@ -374,6 +376,7 @@ export async function authorizeSharedPlayback() {
 }
 
 export function initializeSharedPlayback(player: PlayerEngine) {
+  if (LOCAL_ONLY) return;
   if (started) return;
   started = true;
   engine = player;
@@ -438,6 +441,7 @@ export function initializeSharedPlayback(player: PlayerEngine) {
 }
 
 export async function setSharedPlaybackEnabled(enabled: boolean) {
+  if (LOCAL_ONLY) return;
   const token = generation;
   try {
     const view = await post<PlaybackView>({ action: 'preference', enabled });

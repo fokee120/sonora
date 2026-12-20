@@ -18,6 +18,7 @@ import { dbService } from '../lib/db.js';
 import { uiSoundsEnabled, setUiSoundsEnabled } from '../lib/uiFeedback.js';
 import type { SettingsSection, ViewRoute } from '../types/index.js';
 import { DownloadsView } from './DownloadsView.js';
+import { LOCAL_ONLY } from '../lib/localOnly.js';
 
 const sections = [
   { id: 'general', title: 'General', Icon: Settings },
@@ -74,12 +75,12 @@ function GeneralSettings({ active }: { active: boolean }) {
   }
 
   return <>
-    <AccountCard />
+    {!LOCAL_ONLY && <AccountCard />}
     <button type="button" className="settings-menu-row settings-standalone-row" onClick={() => navigate({ type: 'settings', section: 'downloads' })}>
       <Download size={20} aria-hidden="true" /><span>Downloads</span><ChevronRight size={17} aria-hidden="true" />
     </button>
-    <OfflineReadiness />
-    <AudioCacheCard />
+    {!LOCAL_ONLY && <OfflineReadiness />}
+    {!LOCAL_ONLY && <AudioCacheCard />}
     <section className="settings-card">
       <h2>Listening preferences</h2><p>Your favorite genres help shape recommendations.</p>
       <label>Favorite genres<input className="settings-input" value={genres ?? ''} disabled={genres === null}
@@ -96,10 +97,10 @@ function GeneralSettings({ active }: { active: boolean }) {
       <button className="action-button" disabled={busy} onClick={() => void repairArtwork()}>{busy ? 'Updating…' : 'Upgrade downloaded covers'}</button>
       {repair && <p role="status">{repair}</p>}
     </section>
-    <section className="settings-card">
+    {!LOCAL_ONLY && <section className="settings-card">
       <h2>Make Sonora your app</h2><p>Add Sonora to your Home Screen for offline listening and lock-screen controls.</p>
       <PWAInstallButton variant="banner" />
-    </section>
+    </section>}
     <ImportPlaylistModal isOpen={active && importOpen} onClose={() => setImportOpen(false)} />
   </>;
 }
@@ -128,7 +129,7 @@ function PlaybackSettings() {
           onChange={event => saveCrossfade({ ...crossfade, seconds: event.currentTarget.valueAsNumber })} />
       </label>}
     </section>
-    <section className="settings-card">
+    {!LOCAL_ONLY && <section className="settings-card">
       <div className="section-heading">
         <div><h2>Offline fullscreen videos</h2><p>{canSaveVideos
           ? 'Save short clips you open in fullscreen. Download the songs separately for offline audio.'
@@ -137,7 +138,7 @@ function PlaybackSettings() {
           disabled={!canSaveVideos} aria-checked={offlineVideos && canSaveVideos}
           onClick={() => setOfflineFullscreenVideos(!offlineVideos)}><span /></button>
       </div>
-    </section>
+    </section>}
     <EqualizerCard />
     <section className="settings-card">
       <div className="section-heading">
@@ -154,7 +155,7 @@ function ExperimentalSettings() {
   return <>
     <AiSettingsCard />
     <DevicePicker settings />
-    <section className="settings-card">
+    {!LOCAL_ONLY && <><section className="settings-card">
       <div className="section-heading">
         <div><h2>Keep pause ready on iPhone</h2><p>Keep a silent loop running while paused so iPhone lock-screen controls can resume playback.</p></div>
         <button className="setting-switch" role="switch" aria-label="Keep pause ready on iPhone" aria-checked={silentPause}
@@ -164,7 +165,7 @@ function ExperimentalSettings() {
     <section className="settings-card">
       <h2>Audio diagnostics</h2><p>Check the browser’s native audio player.</p>
       <a className="action-button" href="/native-audio-check.html">Open native audio check</a>
-    </section>
+    </section></>}
   </>;
 }
 
