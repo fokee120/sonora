@@ -20,19 +20,28 @@ macOS. `ios/App/App/public/` and `capacitor.config.json` are generated
 (gitignored) — CI must run the two commands above before building; a
 fresh clone has no web assets in the Xcode project until then.
 
-## Native audio plugin (Stage 3)
+## Native audio plugin (Stage 3, integrated)
 
-`src/lib/nativePlayer.ts` defines the `SonoraAudio` plugin contract
-(load/preloadNext/play/pause/seekTo/setVolume/setRate/crossfadeTo/setEq/
-setNowPlaying/download/cancelDownload/probe + timeUpdate/stateChange/
-remoteCommand/interruption/routeChange/downloadProgress events).
-Until the Swift plugin is linked into the App target,
-`isNativePlayerAvailable()` is false and playback uses the WKWebView
-`<audio>` element with resolved googlevideo URLs (no native
-background/lock-screen controls, no crossfade/EQ). The plugin must be
-registered under the exact name `SonoraAudio`; `cap sync` regenerates
-`CapApp-SPM/Package.swift` from node_modules plugins only, so a local
-plugin in the App target must not rely on editing that file.
+`plugins/sonora-audio/` is the Swift `SonoraAudio` plugin (dual AVPlayer
+crossfade, EQ tap, Now Playing/remote commands, interruptions, background
+URLSession downloads), consumed as a local `file:` dependency. Its
+`src/definitions.ts` is the API source of truth; `src/lib/nativePlayer.ts`
+adapts it to the HTMLAudioElement facade PlayerEngine uses, and
+`tryNativeDownload` (audioSource.ts) awaits downloadComplete/Error events.
+`cap sync ios` regenerates `CapApp-SPM/Package.swift` with the SonoraAudio
+package (path `../../../plugins/sonora-audio`) and puts
+`SonoraAudioPlugin` in `packageClassList`. The App target also links the
+SonoraAudio product directly (pbxproj local package reference) so
+AppDelegate can `import SonoraAudioPlugin` and forward
+`handleEventsForBackgroundURLSession`. Deployment target 16.0 everywhere;
+Info.plist `UIBackgroundModes=[audio]`.
+
+Not wired yet: native crossfade (`configure`/`crossfadeDue`/`crossfadeTo`
+unused — PlayerEngine returns early for crossfade in local-only mode) and
+the optional native queue (JS owns the queue; lock-screen next/previous
+arrive as unhandled remoteCommands). The Swift code has never been
+compiled — first CI run is the first Xcode build (see compile risks in
+`plugins/sonora-audio/README.md`).
 
 ## Migration
 

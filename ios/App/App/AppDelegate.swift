@@ -1,5 +1,6 @@
 import UIKit
 import Capacitor
+import SonoraAudioPlugin
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -9,6 +10,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // Override point for customization after application launch.
         return true
+    }
+
+    // Background URLSession downloads (SonoraAudio plugin): iOS relaunches
+    // the app to deliver finished downloads; forward the wake-up so the
+    // plugin can complete them and emit downloadComplete/downloadError.
+    func application(_ application: UIApplication,
+                     handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        SonoraAudioPlugin.handleBackgroundSessionEvents(
+            identifier: identifier, completionHandler: completionHandler)
     }
 
     func applicationWillResignActive(_ application: UIApplication) {

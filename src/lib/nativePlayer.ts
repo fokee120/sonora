@@ -1,102 +1,42 @@
-import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
+import { SonoraAudio, type RemoteCommandEvent } from 'sonora-audio';
 import { LOCAL_ONLY } from './localOnly.js';
 
 /**
- * Native audio plugin contract (PORTABILITY.md §7) + HTMLAudioElement facade.
+ * HTMLAudioElement facade over the SonoraAudio native plugin
+ * (plugins/sonora-audio — its src/definitions.ts is the API source of
+ * truth; this file only adapts it to the media-element semantics
+ * PlayerEngine uses). Queue/shuffle/repeat and stream-URL resolution stay
+ * in TS; the plugin owns the dual AVPlayers, crossfade ramps, EQ tap,
+ * audio session, Now Playing / remote commands, interruptions and
+ * URLSession downloads.
  *
- * Stage 3 builds the Swift side (dual AVPlayer, Now Playing / remote
- * commands, interruptions, crossfade ramps, EQ tap, URLSession downloads)
- * as a Capacitor plugin named "SonoraAudio" implementing SonoraAudioPlugin
- * below. Until that plugin is present in the app binary,
- * isNativePlayerAvailable() is false and playback falls back to the
- * WKWebView <audio> element with resolved googlevideo URLs — playable,
- * but without native background/lock-screen behavior.
- *
- * The facade presents the subset of HTMLAudioElement semantics
- * PlayerEngine actually uses, so queue/crossfade/EQ state logic in TS is
- * untouched. Plugin events are translated to media-element events
- * (play/playing/pause/waiting/timeupdate/seeking/seeked/loadedmetadata/
- * canplay/ended/error/progress).
+ * Contract notes reconciled at integration (Stage 3 definitions win):
+ * - load/play/pause/seekTo resolve with PlayerState (ignored here;
+ *   stateChange/timeUpdate events drive the facade).
+ * - Playback failure arrives as a dedicated `error` event (httpStatus /
+ *   needsReresolve / currentTime), `ended`/`buffering` likewise; the
+ *   matching stateChange states are not re-dispatched, to avoid firing
+ *   PlayerEngine's error/ended handlers twice for one failure.
+ * - Remote play/pause/seek/skip are already acted on natively
+ *   (`handled: true`); PlayerEngine syncs its state from the event
+ *   instead of re-executing. Next/previous arrive `handled: false`
+ *   (no native queue is set) and JS resolves + loads the adjacent track.
+ * - Downloads resolve when the task starts; completion/failure are
+ *   `downloadComplete`/`downloadError` events (see tryNativeDownload).
  */
 
-export interface NativeLoadOptions {
-  /** Remote URL (googlevideo / podcast enclosure). */
-  url?: string;
-  /** Absolute filesystem path in the app sandbox (downloaded .m4a). */
-  path?: string;
-  autoplay?: boolean;
-  startAt?: number;
-}
-
-export interface NativeNowPlaying {
-  title: string;
-  artist: string;
-  album?: string;
-  artworkUrl?: string;
-  artworkPath?: string;
-  duration?: number;
-}
-
-export interface NativeTimeUpdate {
-  currentTime: number;
-  duration: number;
-  /** Seconds buffered ahead of currentTime (end of buffered range). */
-  buffered: number;
-}
-
-export interface NativeStateChange {
-  state: 'playing' | 'paused' | 'buffering' | 'ended' | 'error';
-  currentTime?: number;
-  duration?: number;
-  buffered?: number;
-  /** HTTP status when the stream failed (403/410 => re-resolve policy). */
-  httpStatus?: number;
-  message?: string;
-}
-
-export interface NativeRemoteCommand {
-  command: 'play' | 'pause' | 'next' | 'previous' | 'seek';
-  position?: number;
-}
-
-export interface NativeDownloadProgress {
-  id: string;
-  bytesDownloaded: number;
-  totalBytes: number;
-  progress: number;
-}
-
-export interface SonoraAudioPlugin {
-  load(options: NativeLoadOptions): Promise<void>;
-  preloadNext(options: NativeLoadOptions): Promise<void>;
-  play(): Promise<void>;
-  pause(): Promise<void>;
-  seekTo(options: { seconds: number }): Promise<void>;
-  setVolume(options: { volume: number }): Promise<void>;
-  setRate(options: { rate: number }): Promise<void>;
-  crossfadeTo(options: NativeLoadOptions & { seconds: number }): Promise<void>;
-  setEq(options: { enabled: boolean; gains: number[]; preamp: number }): Promise<void>;
-  setNowPlaying(options: NativeNowPlaying): Promise<void>;
-  /** URLSession download to a sandbox path; progress via downloadProgress. */
-  download(options: { url: string; path: string; id: string }): Promise<{ path: string; bytes: number }>;
-  cancelDownload(options: { id: string }): Promise<void>;
-  probe(options: { path: string }): Promise<{ duration: number }>;
-  addListener(event: 'timeUpdate', listener: (event: NativeTimeUpdate) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'stateChange', listener: (event: NativeStateChange) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'remoteCommand', listener: (event: NativeRemoteCommand) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'interruption', listener: (event: { began: boolean; shouldResume?: boolean }) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'routeChange', listener: (event: { reason: string }) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'downloadProgress', listener: (event: NativeDownloadProgress) => void): Promise<PluginListenerHandle>;
-}
-
-export const SonoraAudio = registerPlugin<SonoraAudioPlugin>('SonoraAudio');
+export { SonoraAudio };
+export type { RemoteCommandEvent };
+/** Back-compat alias for the plugin's remote-command event. */
+export type NativeRemoteCommand = RemoteCommandEvent;
 
 /** True only in the local-only native app with the Stage 3 plugin linked. */
 export function isNativePlayerAvailable(): boolean {
   return LOCAL_ONLY && Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('SonoraAudio');
 }
 
-type RemoteCommandHandler = (command: NativeRemoteCommand) => void;
+type RemoteCommandHandler = (command: RemoteCommandEvent) => void;
 let remoteCommandHandler: RemoteCommandHandler | null = null;
 let remoteListenerStarted = false;
 
@@ -229,10 +169,11 @@ export class NativeAudioFacade extends EventTarget {
     // hand the plugin a path for those, a URL for remote streams.
     const isFile = url.startsWith('capacitor://') || url.startsWith('file://') || url.startsWith('/');
     try {
-      await SonoraAudio.load(isFile
+      const state = await SonoraAudio.load(isFile
         ? { path: url.replace(/^capacitor:\/\/localhost\/_capacitor_file_/, '').replace(/^file:\/\//, ''), autoplay: false }
         : { url, autoplay: false });
       if (generation !== this.loadGeneration) return;
+      this.applyTime(state.currentTime, state.duration, state.buffered);
       this.networkState = 1;
     } catch (error) {
       if (generation !== this.loadGeneration) return;
@@ -325,22 +266,40 @@ export class NativeAudioFacade extends EventTarget {
           this.dispatchEvent(new Event('pause'));
           break;
         case 'buffering':
+        case 'loading':
           this.readyState = Math.min(this.readyState, 2);
           this.dispatchEvent(new Event('waiting'));
           break;
+        case 'idle':
         case 'ended':
-          this.ended = true;
-          this.paused = true;
-          if (Number.isFinite(this.duration)) this.positionBase = this.duration;
-          this.dispatchEvent(new Event('ended'));
-          break;
         case 'error':
-          this.fail(new Error(event.message || 'Native playback failed'), event.httpStatus);
+          // Dedicated `ended`/`error` listeners below dispatch these;
+          // stateChange repeats them and must not double-fire.
           break;
       }
     }).catch(() => {});
+    void SonoraAudio.addListener('ended', () => {
+      if (!mine() || this.ended) return;
+      this.ended = true;
+      this.paused = true;
+      if (Number.isFinite(this.duration)) this.positionBase = this.duration;
+      this.dispatchEvent(new Event('ended'));
+    }).catch(() => {});
+    void SonoraAudio.addListener('error', (event) => {
+      if (!mine()) return;
+      this.fail(new Error(event.message || 'Native playback failed'), event.httpStatus);
+    }).catch(() => {});
+    void SonoraAudio.addListener('routeChange', (event) => {
+      if (!mine() || !event.paused) return;
+      // Headphones unplugged: plugin already paused; mirror it.
+      if (!this.paused) {
+        this.positionBase = this.currentTime;
+        this.paused = true;
+        this.dispatchEvent(new Event('pause'));
+      }
+    }).catch(() => {});
     void SonoraAudio.addListener('interruption', (event) => {
-      if (!mine() || !event.began) return;
+      if (!mine() || event.phase !== 'began') return;
       // The plugin pauses for interruptions; surface it like a native pause.
       if (!this.paused) {
         this.positionBase = this.currentTime;

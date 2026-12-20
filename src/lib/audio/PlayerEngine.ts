@@ -467,13 +467,60 @@ export class PlayerEngine {
     if (isNativePlayerAvailable()) {
       // Lock-screen / Control Center commands arrive from the native
       // plugin instead of Media Session; queue logic stays here.
-      setNativeRemoteCommandHandler(({ command, position }) => {
+      setNativeRemoteCommandHandler(({ command, position, handled }) => {
+        // Plugin contract: play/pause/toggle/seek/skip are already acted
+        // on natively (handled) so they work while JS is suspended —
+        // sync JS state here instead of re-executing (a second play()
+        // could re-resolve/reload the track, a second seek stutters).
+        // Next/previous arrive unhandled (no native queue): queue logic
+        // and stream resolution stay in JS.
         switch (command) {
-          case 'play': void this.play(); break;
-          case 'pause': this.pause(); break;
-          case 'next': if (!this.state.isLoading && !this.authorizingLoad) this.next(); break;
-          case 'previous': if (!this.state.isLoading && !this.authorizingLoad) this.previous(); break;
-          case 'seek': if (typeof position === 'number') this.seekFromMediaSession(position); break;
+          case 'play':
+            if (handled) {
+              this.wantsPlayback = true;
+              this.state.error = null;
+              this.pausedAt = null;
+              this.notifyState();
+            } else void this.play();
+            break;
+          case 'pause':
+            if (handled) {
+              this.wantsPlayback = false;
+              this.state.isPlaying = false;
+              this.state.isLoading = false;
+              this.pausedAt = Date.now();
+              this.notifyState();
+            } else this.pause();
+            break;
+          case 'togglePlayPause':
+            // Facade paused flag already mirrors the native toggle via
+            // stateChange, which the plugin emits before this event.
+            if (this.audio.paused) {
+              this.wantsPlayback = false;
+              this.state.isPlaying = false;
+              this.pausedAt = Date.now();
+            } else {
+              this.wantsPlayback = true;
+              this.state.error = null;
+              this.pausedAt = null;
+            }
+            this.notifyState();
+            break;
+          case 'next': if (!handled && !this.state.isLoading && !this.authorizingLoad) this.next(); break;
+          case 'previous': if (!handled && !this.state.isLoading && !this.authorizingLoad) this.previous(); break;
+          case 'seek':
+            if (typeof position === 'number') {
+              if (handled) {
+                this.state.currentTime = position;
+                this.persistPosition(true);
+                this.notifyState();
+              } else this.seekFromMediaSession(position);
+            }
+            break;
+          case 'skipForward':
+          case 'skipBackward':
+            // Already seeked natively; timeUpdate syncs the clock.
+            break;
         }
       });
     }
@@ -597,6 +644,14 @@ export class PlayerEngine {
       }, { signal: this.audioListeners.signal });
     };
     listen('play', (event) => {
+      if (!this.wantsPlayback && isNativePlayerAvailable()) {
+        // Lock-screen/headset play: the plugin only plays on a JS or
+        // remote-command request, so this is a trusted resume even if
+        // the remoteCommand state sync has not landed yet.
+        this.wantsPlayback = true;
+        this.state.error = null;
+        this.pausedAt = null;
+      }
       if (!this.wantsPlayback) {
         // WebKit may resume the element directly with no JS action callback.
         // Do not reject that trusted native command as unwanted late autoplay.
@@ -662,7 +717,7 @@ export class PlayerEngine {
         return;
       }
       if (this.streamSeekPosition !== null && audio.paused) return;
-      if (!this.wantsPlayback || this.togetherKey) {
+      if ((!this.wantsPlayback && !isNativePlayerAvailable()) || this.togetherKey) {
         audio.pause();
         reportMediaControls('command', { action: 'latePlayingBlocked', pause: audio.paused ? 'nativePaused' : 'nativePlaying' });
         return;

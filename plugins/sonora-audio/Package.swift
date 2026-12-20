@@ -1,0 +1,31 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+// Capacitor 8 consumes plugins via SPM by default. The package and product
+// name MUST match the name the Capacitor CLI derives from the npm package
+// name: "sonora-audio" -> "SonoraAudio". Do not rename one without the other.
+let package = Package(
+    name: "SonoraAudio",
+    platforms: [.iOS(.v16)],
+    products: [
+        .library(
+            name: "SonoraAudio",
+            targets: ["SonoraAudioPlugin"])
+    ],
+    dependencies: [
+        .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "8.0.0")
+    ],
+    targets: [
+        .target(
+            name: "SonoraAudioPlugin",
+            dependencies: [
+                .product(name: "Capacitor", package: "capacitor-swift-pm"),
+                .product(name: "Cordova", package: "capacitor-swift-pm")
+            ],
+            path: "ios/Sources/SonoraAudioPlugin"),
+        .testTarget(
+            name: "SonoraAudioPluginTests",
+            dependencies: ["SonoraAudioPlugin"],
+            path: "ios/Tests/SonoraAudioPluginTests")
+    ]
+)

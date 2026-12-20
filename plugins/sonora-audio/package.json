@@ -1,0 +1,35 @@
+{
+  "capacitor": {
+    "ios": {
+      "src": "ios"
+    }
+  },
+  "description": "Native AVPlayer plugin for Sonora iOS: dual-player crossfade, 7-band EQ tap, background audio, Now Playing, URLSession downloads",
+  "devDependencies": {
+    "@capacitor/core": "^8.0.0",
+    "rollup": "^4.0.0",
+    "typescript": "^5.8.0"
+  },
+  "files": [
+    "src/",
+    "ios/Sources",
+    "ios/Tests",
+    "Package.swift",
+    "SonoraAudio.podspec"
+  ],
+  "license": "UNLICENSED",
+  "main": "src/index.ts",
+  "module": "src/index.ts",
+  "name": "sonora-audio",
+  "peerDependencies": {
+    "@capacitor/core": "^8.0.0"
+  },
+  "private": true,
+  "scripts": {
+    "build": "tsc && rollup -c rollup.config.mjs",
+    "verify:ios": "xcodebuild -scheme SonoraAudio -destination generic/platform=iOS build"
+  },
+  "types": "src/index.ts",
+  "unpkg": "dist/plugin.js",
+  "version": "0.1.0"
+}

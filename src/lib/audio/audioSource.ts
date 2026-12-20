@@ -144,9 +144,15 @@ async function fetchResolvedAudio(videoId: string, signal?: AbortSignal, onProgr
 }
 
 /**
- * Native URLSession download (Stage 3 plugin) straight to a sandbox path.
- * Returns false when the plugin is unavailable so callers fall back to
- * the ranged TS download above.
+ * Native URLSession download (SonoraAudio plugin) straight to a sandbox
+ * path. Returns false when the plugin is unavailable so callers fall back
+ * to the ranged TS download above.
+ *
+ * Plugin contract: `download()` resolves when the task starts, not when
+ * the file lands — completion/failure arrive as downloadComplete /
+ * downloadError events, so this awaits those (matched by id) before
+ * reporting success. Progress events carry bytesWritten and a 0-1
+ * fraction (-1 when the total is unknown).
  */
 export async function tryNativeDownload(
   track: Track, path: string, id: string,
@@ -158,22 +164,37 @@ export async function tryNativeDownload(
   const url = track.source === 'podcast' && track.mediaUrl
     ? track.mediaUrl
     : await resolveTrackStreamUrl({ ...track, sourceId: downloadVideoId(track) });
-  const listener = onProgress
-    ? await SonoraAudio.addListener('downloadProgress', (event) => {
-        if (event.id !== id) return;
-        void onProgress({
-          phase: 'fetching',
-          progress: Math.min(95, Math.max(0, event.progress)),
-          recordedSeconds: 0, sourceDuration: track.duration || 0,
-          sourceBytesDownloaded: event.bytesDownloaded, sourceTotalBytes: event.totalBytes,
-        });
-      }).catch(() => null)
-    : null;
+  const handles: Array<{ remove: () => Promise<void> }> = [];
   try {
-    await SonoraAudio.download({ url, path, id });
+    const completion = new Promise<void>((resolve, reject) => {
+      void (async () => {
+        handles.push(await SonoraAudio.addListener('downloadComplete', (event) => {
+          if (event.id === id) resolve();
+        }));
+        handles.push(await SonoraAudio.addListener('downloadError', (event) => {
+          if (event.id === id) reject(new Error(event.message || 'Native download failed'));
+        }));
+        if (onProgress) {
+          handles.push(await SonoraAudio.addListener('downloadProgress', (event) => {
+            if (event.id !== id) return;
+            const fraction = event.progress >= 0
+              ? event.progress
+              : (event.totalBytes > 0 ? event.bytesWritten / event.totalBytes : 0);
+            void onProgress({
+              phase: 'fetching',
+              progress: Math.min(95, Math.max(0, fraction * 100)),
+              recordedSeconds: 0, sourceDuration: track.duration || 0,
+              sourceBytesDownloaded: event.bytesWritten, sourceTotalBytes: event.totalBytes,
+            });
+          }));
+        }
+        await SonoraAudio.download({ url, path, id });
+      })().catch(reject);
+    });
+    await completion;
     return true;
   } finally {
-    await listener?.remove().catch(() => {});
+    for (const handle of handles) await handle.remove().catch(() => {});
   }
 }
 
