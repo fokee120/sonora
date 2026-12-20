@@ -4,8 +4,11 @@ import { Track, Album, Playlist, DownloadState, StorageQuotaInfo, AudioBlobRecor
 import { dbService, getDB, writeAccountLibrary } from '../db.js';
 import { IAudioStorage } from './IAudioStorage.js';
 import { IndexedDBAudioStorage } from './IndexedDBAudioStorage.js';
-import { fetchTrackAudio } from '../audio/audioSource.js';
-import { validateAudioBlob, validatedAudioCopy } from './audioCompleteness.js';
+import { fetchTrackAudio, tryNativeDownload } from '../audio/audioSource.js';
+import { LOCAL_ONLY } from '../localOnly.js';
+import { Capacitor } from '@capacitor/core';
+import { FilesystemAudioStorage } from './FilesystemAudioStorage.js';
+import { assertAudioDuration, validateAudioBlob, validatedAudioCopy } from './audioCompleteness.js';
 import { cacheArtwork } from '../artwork.js';
 import { checkServerConnection, isServerOnline, subscribeConnection } from '../serverConnection.js';
 import { playbackPriorityTrack, subscribePlaybackPriority } from '../audio/playbackPriority.js';
@@ -23,7 +26,8 @@ export class OfflineManager {
   private gatePaused = new Set<string>();
   private downloadQueue: Track[] = [];
   private runningDownloads = 0;
-  private readonly maxConcurrentDownloads = 20;
+  // Local-only ranged downloads pace per connection; don't hammer googlevideo.
+  private readonly maxConcurrentDownloads = LOCAL_ONLY ? 3 : 20;
   private listeners: Set<Listener> = new Set();
   private downloadsCache = new Map<string, DownloadState>();
   private playlistBatches = new Map<string, { cancelled: boolean }>();
@@ -40,7 +44,11 @@ export class OfflineManager {
   private retentionTimer: ReturnType<typeof setTimeout> | undefined;
   private disabledPlaylists = new Set<string>();
   private constructor() {
-    this.audioStorage = new IndexedDBAudioStorage();
+    // Local-only native app: downloads are .m4a files in the sandbox.
+    // Web/server build (and local-only in a browser) keeps IndexedDB blobs.
+    this.audioStorage = LOCAL_ONLY && Capacitor.isNativePlatform()
+      ? new FilesystemAudioStorage()
+      : new IndexedDBAudioStorage();
     this.initialization = this.init();
     void this.requestPersistentStorageOnce();
     void this.initialization.then(()=>this.saveDownloadedLyrics()).catch(()=>{});
@@ -530,6 +538,38 @@ export class OfflineManager {
       await updateState({status:'downloading',phase:'preparing',progress:0,bytesDownloaded:0,totalBytes:track.sizeBytes||0,error:undefined});
       let attemptResponse:Response|undefined,attemptReader:ReadableStreamDefaultReader<Uint8Array>|undefined;
       try{
+      if (LOCAL_ONLY && this.audioStorage.prepareDownloadPath) {
+        // Stage 3 plugin: URLSession download straight to the sandbox
+        // file. Falls through to the ranged TS download when unavailable.
+        const mimeType = track.source === 'podcast' ? 'audio/mpeg' : 'audio/mp4';
+        const { absolutePath } = await this.audioStorage.prepareDownloadPath(track.id, mimeType);
+        controller.signal.throwIfAborted();
+        const downloaded = await tryNativeDownload(track, absolutePath, track.id, async progress => {
+          if (!controller.signal.aborted) await updateState(progress);
+        });
+        if (downloaded) {
+          controller.signal.throwIfAborted();
+          await updateState({ phase: 'validating', progress: 98 });
+          const { SonoraAudio, isNativePlayerAvailable } = await import('../nativePlayer.js');
+          if (isNativePlayerAvailable()) {
+            const { duration } = await SonoraAudio.probe({ path: absolutePath });
+            assertAudioDuration(duration, track.duration);
+          } else {
+            const blob = await this.audioStorage.get(track.id);
+            if (!blob) throw new Error('Downloaded audio is missing');
+            await validateAudioBlob(blob, track, controller.signal);
+          }
+          controller.signal.throwIfAborted();
+          const size = await this.audioStorage.getFileSize?.(track.id).catch(() => 0) ?? 0;
+          await artworkTask;await lyricsTask;
+          await updateState({
+            status: 'completed', progress: 100,
+            bytesDownloaded: size, totalBytes: size,
+            downloadedAt: Date.now(),
+          });
+          return;
+        }
+      }
       const audioRes = attemptResponse = await fetchTrackAudio(track, controller.signal, async progress => {
         if (!controller.signal.aborted) await updateState(progress);
       });

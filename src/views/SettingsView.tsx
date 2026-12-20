@@ -19,6 +19,7 @@ import { uiSoundsEnabled, setUiSoundsEnabled } from '../lib/uiFeedback.js';
 import type { SettingsSection, ViewRoute } from '../types/index.js';
 import { DownloadsView } from './DownloadsView.js';
 import { LOCAL_ONLY } from '../lib/localOnly.js';
+import { LibraryBackupCard } from '../components/settings/LibraryBackupCard.js';
 
 const sections = [
   { id: 'general', title: 'General', Icon: Settings },
@@ -88,6 +89,7 @@ function GeneralSettings({ active }: { active: boolean }) {
         onBlur={event => void saveGenres(event.target.value)} /></label>
       {genreError && <p role="alert">{genreError}</p>}
     </section>
+    <LibraryBackupCard />
     <section className="settings-card">
       <h2>Bring your playlists</h2><p>Import from Spotify, YouTube Music, or a playlist file.</p>
       <button className="action-button" onClick={() => setImportOpen(true)}>Import a playlist</button>
