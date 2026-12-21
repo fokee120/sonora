@@ -355,6 +355,7 @@ jobs:
             --build "$BUILD" \
             --download-url "$DOWNLOAD_URL" \
             --notes "Sonora $VERSION (build $BUILD) for iOS. Unsigned IPA; SideStore re-signs it on-device." \
+            --min-os 16.0 \
             ${EXISTING_ARGS[@]+"${EXISTING_ARGS[@]}"} \
             --out source.json
           node scripts/ios/generate-source.mjs --check source.json
@@ -431,7 +432,7 @@ jobs:
           fi
           cp source.json .source-repo/source.json
           cd .source-repo
-          if git diff --quiet -- source.json; then
+          if [ -z "$(git status --porcelain -- source.json)" ]; then
             echo "source.json mirror already up to date"
             exit 0
           fi
