@@ -319,7 +319,24 @@ export function createAudioElement(): HTMLAudioElement {
   if (isNativePlayerAvailable()) {
     const facade = new NativeAudioFacade();
     // src assignment must trigger the native load like a media element.
+    // The get trap is load-bearing: without it, methods retrieved through
+    // the proxy run with `this` = proxy, and WebKit's EventTarget brand
+    // check throws "Can only call EventTarget.addEventListener on
+    // instances of EventTarget" (v1.0.1 boot crash in PlayerEngine's
+    // setupAudioListeners). Bind every function to the facade and
+    // evaluate getters against it; cache binds for stable identity.
+    const bound = new Map<string | symbol, Function>();
     return new Proxy(facade, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target);
+        if (typeof value !== 'function') return value;
+        let fn = bound.get(property);
+        if (!fn) {
+          fn = value.bind(target);
+          bound.set(property, fn);
+        }
+        return fn;
+      },
       set(target, property, value) {
         if (property === 'src' && typeof value === 'string') {
           if (value) target.setSource(value);

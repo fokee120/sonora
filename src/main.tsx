@@ -57,7 +57,10 @@ start().catch(error => {
     app.innerHTML = '';
     const box = document.createElement('div');
     box.style.cssText = 'min-height:100dvh;box-sizing:border-box;padding:48px 24px;background:#101312;color:#f1f5f2;font:14px/1.5 -apple-system,system-ui,sans-serif;white-space:pre-wrap;word-break:break-word';
-    box.textContent = 'Sonora could not start.\n\n' + String(error instanceof Error ? error.message : error) + '\n\nScreenshot this and send it to Iris.';
+    const detail = error instanceof Error
+      ? (error.stack ? error.stack.split('\n').slice(0, 6).join('\n') : error.message)
+      : String(error);
+    box.textContent = 'Sonora could not start.\n\n' + detail + '\n\nScreenshot this and send it to Iris.';
     app.appendChild(box);
   }
 });

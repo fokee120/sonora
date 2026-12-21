@@ -37,6 +37,12 @@ type CrossfadeCandidate = {
 };
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+// crypto.randomUUID needs a secure context; the Capacitor custom scheme
+// is not guaranteed one in WKWebView, so never call it unguarded.
+const queueUuid = (): string =>
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 export class PlayerEngine {
   private static instance: PlayerEngine;
@@ -77,7 +83,7 @@ export class PlayerEngine {
       const extra = tail.tracks.filter(track => { if (seen.has(track.id)) return false; seen.add(track.id); return true; });
       if (extra.length) {
         const start = Math.max(-1, ...context.map(item => item.contextIndex!)) + 1;
-        this.queue = [...this.queue, ...extra.map((track, index) => ({track, queueId: crypto.randomUUID(), contextIndex: start + index}))];
+        this.queue = [...this.queue, ...extra.map((track, index) => ({track, queueId: queueUuid(), contextIndex: start + index}))];
         this.notifyQueue();
       }
       break;
@@ -1665,7 +1671,7 @@ export class PlayerEngine {
         if (index >= 0) this.currentQueueIndex = index;
         else {
           // Playing a standalone discovery result must not leave the cursor on an unrelated song.
-          this.queue = [...this.queue.slice(0, this.currentQueueIndex + 1), {track, queueId: crypto.randomUUID()}, ...this.queue.slice(this.currentQueueIndex + 1)];
+          this.queue = [...this.queue.slice(0, this.currentQueueIndex + 1), {track, queueId: queueUuid()}, ...this.queue.slice(this.currentQueueIndex + 1)];
           this.currentQueueIndex++;
         }
       }
@@ -2437,7 +2443,7 @@ export class PlayerEngine {
     const manual = this.queue.slice(this.currentQueueIndex + 1).filter(item => item.manual);
     const seen = new Set<string>();
     this.queue = tracks.filter(track => { if (seen.has(track.id)) return false; seen.add(track.id); return true; })
-      .map((track, contextIndex) => ({track, contextIndex, queueId: crypto.randomUUID()}));
+      .map((track, contextIndex) => ({track, contextIndex, queueId: queueUuid()}));
     const activeId = activeTrack?.id ?? this.state.currentTrack?.id ?? tracks[0]?.id;
     this.currentQueueIndex = this.queue.findIndex(item => item.track.id === activeId);
     if (this.currentQueueIndex < 0 && this.queue.length) this.currentQueueIndex = 0;
@@ -2460,7 +2466,7 @@ export class PlayerEngine {
     this.manualBase??=upcoming.filter(item=>!item.manual);
     const source=last.queueSource,index=source.tracks.findIndex(t=>t.id===last.track.id);
     const tracks=source.shuffle?source.tracks.filter(t=>t.id!==last.track.id):source.tracks.slice(index+1);
-    const tail=tracks.filter(t=>!ids.has(t.id)).map((track,contextIndex)=>({track,contextIndex,queueId:crypto.randomUUID(),originPlaylistId:source.playlistId,originShuffle:source.shuffle}));
+    const tail=tracks.filter(t=>!ids.has(t.id)).map((track,contextIndex)=>({track,contextIndex,queueId:queueUuid(),originPlaylistId:source.playlistId,originShuffle:source.shuffle}));
     if(source.shuffle)this.shuffleItems(tail);return [...manual,...tail];
   }
   private enqueueManual(track: Track, first: boolean, source?:QueueSource): boolean {
@@ -2468,7 +2474,7 @@ export class PlayerEngine {
     const existing = upcoming.find(item => item.track.id === track.id && item.manual);
     if (existing && !first) return false;
     const item: QueueItem = {...(existing ?? upcoming.find(item => item.track.id === track.id)), track,
-      queueId: existing?.queueId ?? crypto.randomUUID(), manual: true, ...(source?{queueSource:source,originPlaylistId:source.playlistId,originShuffle:source.shuffle}:{})};
+      queueId: existing?.queueId ?? queueUuid(), manual: true, ...(source?{queueSource:source,originPlaylistId:source.playlistId,originShuffle:source.shuffle}:{})};
     const rest = upcoming.filter(entry => entry.track.id !== track.id);
     const insertAt = first ? 0 : rest.filter(entry => entry.manual).length;
     rest.splice(insertAt, 0, item);

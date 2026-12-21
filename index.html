@@ -34,17 +34,23 @@
           box.textContent = 'Sonora could not start.\n\n' + message + '\n\nScreenshot this and send it to Iris.';
           root.appendChild(box);
         }
+        function describe(error, fallback) {
+          // Message plus first stack lines, so a screenshot pinpoints
+          // the failing call site instead of just the error text.
+          var message = String((error && error.message) || error || fallback || 'Unknown startup error');
+          var stack = error && error.stack ? String(error.stack).split('\n').slice(0, 6).join('\n') : '';
+          return stack && stack.indexOf(message) === -1 ? message + '\n\n' + stack : (stack || message);
+        }
         window.addEventListener('error', function (event) {
           var root = document.getElementById('root');
           if (root && root.childElementCount <= 1 && !root.querySelector('.app-shell')) {
-            show(String(event.message || event.error || 'Unknown startup error'));
+            show(describe(event.error, event.message));
           }
         });
         window.addEventListener('unhandledrejection', function (event) {
           var root = document.getElementById('root');
           if (root && !root.querySelector('.app-shell')) {
-            var reason = event.reason;
-            show(String((reason && reason.message) || reason || 'Unknown startup error'));
+            show(describe(event.reason));
           }
         });
         setTimeout(function () {
