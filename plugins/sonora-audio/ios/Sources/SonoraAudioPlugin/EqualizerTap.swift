@@ -253,24 +253,23 @@ enum EqualizerTapFactory {
                 tapStorageOut.pointee = clientInfo
             },
             finalize: { tap in
-                if let storage = MTAudioProcessingTapGetStorage(tap) {
-                    Unmanaged<EqualizerProcessor>.fromOpaque(storage).release()
-                }
+                Unmanaged<EqualizerProcessor>.fromOpaque(
+                    MTAudioProcessingTapGetStorage(tap)).release()
             },
             prepare: { tap, _, processingFormat in
-                guard let storage = MTAudioProcessingTapGetStorage(tap) else { return }
+                let storage = MTAudioProcessingTapGetStorage(tap)
                 let processor = Unmanaged<EqualizerProcessor>.fromOpaque(storage).takeUnretainedValue()
                 processor.prepare(format: processingFormat.pointee)
             },
             unprepare: { tap in
-                guard let storage = MTAudioProcessingTapGetStorage(tap) else { return }
+                let storage = MTAudioProcessingTapGetStorage(tap)
                 Unmanaged<EqualizerProcessor>.fromOpaque(storage).takeUnretainedValue().unprepare()
             },
             process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
                 let status = MTAudioProcessingTapGetSourceAudio(
                     tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut)
-                guard status == noErr,
-                      let storage = MTAudioProcessingTapGetStorage(tap) else { return }
+                guard status == noErr else { return }
+                let storage = MTAudioProcessingTapGetStorage(tap)
                 let processor = Unmanaged<EqualizerProcessor>.fromOpaque(storage).takeUnretainedValue()
                 processor.process(bufferList: bufferListInOut, frames: Int(numberFramesOut.pointee))
             })
