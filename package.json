@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -13,7 +13,7 @@
     "test": "playwright test",
     "test:pwa": "npm run build && playwright test --config playwright.pwa.config.ts",
     "test:ui": "playwright test --config playwright.mobile.config.ts",
-    "test:unit": "tsx --test tests/audio-prefix.test.ts tests/audio-cancellation.test.ts tests/youtube-search.test.ts tests/catalog-discovery.test.ts tests/radio.test.ts tests/import-concurrency.test.ts tests/profile-summary.test.ts tests/download-jobs.test.ts tests/download-progress-capacity.test.ts tests/download-retry.test.ts tests/playback-priority.test.ts tests/shuffle-toggle.test.ts tests/innertube-client.test.ts",
+    "test:unit": "tsx --test tests/audio-prefix.test.ts tests/audio-cancellation.test.ts tests/youtube-search.test.ts tests/catalog-discovery.test.ts tests/radio.test.ts tests/import-concurrency.test.ts tests/profile-summary.test.ts tests/download-jobs.test.ts tests/download-progress-capacity.test.ts tests/download-retry.test.ts tests/playback-priority.test.ts tests/shuffle-toggle.test.ts tests/innertube-client.test.ts tests/device-token.test.ts",
     "screenshots": "node scripts/capture-screenshots.mjs",
     "build:ios": "vite build --mode capacitor",
     "cap:sync": "npm run build:ios && cap sync ios",
