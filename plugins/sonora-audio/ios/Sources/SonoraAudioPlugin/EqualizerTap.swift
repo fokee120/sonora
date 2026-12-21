@@ -247,34 +247,34 @@ enum EqualizerTapFactory {
         let processor = EqualizerProcessor(store: store)
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passRetained(processor).toOpaque())
-        callbacks.`init` = { _, clientInfo, tapStorageOut in
-            // Storage is the retained processor; finalize balances it.
-            tapStorageOut.pointee = clientInfo
-        }
-        callbacks.finalize = { tap in
-            if let storage = MTAudioProcessingTapGetStorage(tap) {
-                Unmanaged<EqualizerProcessor>.fromOpaque(storage).release()
-            }
-        }
-        callbacks.prepare = { tap, _, processingFormat in
-            guard let storage = MTAudioProcessingTapGetStorage(tap) else { return }
-            let processor = Unmanaged<EqualizerProcessor>.fromOpaque(storage).takeUnretainedValue()
-            processor.prepare(format: processingFormat.pointee)
-        }
-        callbacks.unprepare = { tap in
-            guard let storage = MTAudioProcessingTapGetStorage(tap) else { return }
-            Unmanaged<EqualizerProcessor>.fromOpaque(storage).takeUnretainedValue().unprepare()
-        }
-        callbacks.process = { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
-            let status = MTAudioProcessingTapGetSourceAudio(
-                tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut)
-            guard status == noErr,
-                  let storage = MTAudioProcessingTapGetStorage(tap) else { return }
-            let processor = Unmanaged<EqualizerProcessor>.fromOpaque(storage).takeUnretainedValue()
-            processor.process(bufferList: bufferListInOut, frames: Int(numberFramesOut.pointee))
-        }
-        var tap: Unmanaged<MTAudioProcessingTap>?
+            clientInfo: Unmanaged.passRetained(processor).toOpaque(),
+            `init`: { _, clientInfo, tapStorageOut in
+                // Storage is the retained processor; finalize balances it.
+                tapStorageOut.pointee = clientInfo
+            },
+            finalize: { tap in
+                if let storage = MTAudioProcessingTapGetStorage(tap) {
+                    Unmanaged<EqualizerProcessor>.fromOpaque(storage).release()
+                }
+            },
+            prepare: { tap, _, processingFormat in
+                guard let storage = MTAudioProcessingTapGetStorage(tap) else { return }
+                let processor = Unmanaged<EqualizerProcessor>.fromOpaque(storage).takeUnretainedValue()
+                processor.prepare(format: processingFormat.pointee)
+            },
+            unprepare: { tap in
+                guard let storage = MTAudioProcessingTapGetStorage(tap) else { return }
+                Unmanaged<EqualizerProcessor>.fromOpaque(storage).takeUnretainedValue().unprepare()
+            },
+            process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
+                let status = MTAudioProcessingTapGetSourceAudio(
+                    tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut)
+                guard status == noErr,
+                      let storage = MTAudioProcessingTapGetStorage(tap) else { return }
+                let processor = Unmanaged<EqualizerProcessor>.fromOpaque(storage).takeUnretainedValue()
+                processor.process(bufferList: bufferListInOut, frames: Int(numberFramesOut.pointee))
+            })
+        var tap: MTAudioProcessingTap?
         let status = MTAudioProcessingTapCreate(
             kCFAllocatorDefault, &callbacks,
             kMTAudioProcessingTapCreationFlag_PreEffects, &tap)
@@ -283,8 +283,8 @@ enum EqualizerTapFactory {
             Unmanaged.passUnretained(processor).release()
             return nil
         }
-        // audioTapProcessor retains the tap; hand over our +1.
-        return tap.takeRetainedValue()
+        // Create rule +1; ARC balances it once audioTapProcessor retains.
+        return tap
     }
 
     /// Install the EQ tap on an item. The asset's audio track must be

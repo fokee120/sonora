@@ -518,10 +518,10 @@ final class NativePlayer {
         slotObservations.append(item.observe(\.status, options: [.new]) { [weak self] item, _ in
             DispatchQueue.main.async { self?.itemStatusChanged(slot: slot, item: item) }
         })
-        slotObservations.append(item.observe(\.playbackBufferEmpty, options: [.new]) { [weak self] _, _ in
+        slotObservations.append(item.observe(\.isPlaybackBufferEmpty, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.bufferingChanged(slot: slot) }
         })
-        slotObservations.append(item.observe(\.playbackLikelyToKeepUp, options: [.new]) { [weak self] _, _ in
+        slotObservations.append(item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.bufferingChanged(slot: slot) }
         })
         slotObservations.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -893,8 +893,8 @@ final class NativePlayer {
         if activePlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate {
             return true
         }
-        return activeItem?.playbackBufferEmpty == true
-            && activeItem?.playbackLikelyToKeepUp == false
+        return activeItem?.isPlaybackBufferEmpty == true
+            && activeItem?.isPlaybackLikelyToKeepUp == false
     }
 
     private func currentTime() -> Double {

@@ -314,7 +314,11 @@ public class SonoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func source(from call: CAPPluginCall) -> TrackSource? {
         do {
-            return try PathResolver.source(from: call.options)
+            // Capacitor 8 types options as [AnyHashable: Any]; keys are strings.
+            let options = Dictionary(uniqueKeysWithValues: call.options.compactMap { entry in
+                (entry.key as? String).map { ($0, entry.value) }
+            })
+            return try PathResolver.source(from: options)
         } catch let error as SonoraAudioError {
             call.reject(error.message)
             return nil
