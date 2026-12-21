@@ -20,8 +20,11 @@ export function ListenTogetherButton({labelled, mobileOnly, activeOnly}: {
   const state = useListenTogether();
   const account = useCloudAccount();
   const serverFeatures = useServerFeatures();
-  if (!serverFeatures) return null;
   const online = useServerOnline();
+  // Hooks above must stay unconditional: serverFeatures flips when the PC
+  // server connects/disconnects, and a hook after this return crashed the
+  // app with React #310 on Connect (v1.1.0).
+  if (!serverFeatures) return null;
   if ((!online && !state?.room) || !account.authenticated || (activeOnly && !state?.room && !state?.invitations.length)) return null;
   const invites = state?.invitations.length || 0;
   return <button type="button" className={labelled ? 'action-button together-launch' : 'player-icon together-launch'}
@@ -37,11 +40,12 @@ export function ListenTogetherButton({labelled, mobileOnly, activeOnly}: {
 export function ListenTogetherPanel() {
   const shown = useSyncExternalStore(subscribe, () => open);
   const serverFeatures = useServerFeatures();
-  if (!serverFeatures) return null;
   const state = useListenTogether();
   const player = usePlayer({progress: false, subscribeQueue: false});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Early return only after every hook (see ListenTogetherButton).
+  if (!serverFeatures) return null;
   const room = state?.room;
   const leader = !!room && room.leader === state?.self;
   const online = state?.online ?? [];

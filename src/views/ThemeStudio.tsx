@@ -199,7 +199,7 @@ export default function ThemeStudio() {
     past: [...current.past, current.present], present: current.future[0], future: current.future.slice(1),
   } : current);
 
-  const useDesign = (value: StudioTheme) => {
+  const applyDesign = (value: StudioTheme) => {
     setHistory(snapshot(value));
     setNotice('');
     setSelection(null);
@@ -258,7 +258,7 @@ export default function ThemeStudio() {
     try {
       const updated = revertStudioAiEdit(id,currentDesign.current);
       if (updated.id===design.id) change(()=>updated);
-      else useDesign(updated);
+      else applyDesign(updated);
       setLibrary(loadStudioLibrary());
       setHistoryError('');
       setNotice('Theme edit reverted.');
@@ -636,7 +636,7 @@ export default function ThemeStudio() {
       const imported = { ...data, id: newThemeId() };
       saveStudioTheme(imported);
       setLibrary(loadStudioLibrary());
-      useDesign(imported);
+      applyDesign(imported);
       setNotice('Theme imported.');
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Couldn’t import that theme.'); }
   };
@@ -690,21 +690,21 @@ export default function ThemeStudio() {
     </div>
     <aside className="studio-layers">
       <div className="studio-panel-heading"><h2>Themes</h2>
-        <button className="studio-icon" title="New theme" aria-label="New theme" onClick={() => useDesign(draft())}><Plus size={18}/></button>
+        <button className="studio-icon" title="New theme" aria-label="New theme" onClick={() => applyDesign(draft())}><Plus size={18}/></button>
         <button className="studio-icon" title="Import theme" aria-label="Import theme" onClick={() => importInput.current?.click()}><Upload size={15}/></button>
         <input ref={importInput} type="file" aria-label="Sonora theme file" accept=".json,application/json" hidden onChange={loadFile}/>
       </div>
       <div className="studio-theme-list">
         {publication?.themes.map(theme=><div key={theme.base} className="studio-server-theme">
           <Globe2 size={14}/><span title={theme.name}>{baseName(theme.base)}</span>
-          {publication.canPublish&&<button aria-label={'Edit published '+baseName(theme.base)} onClick={()=>useDesign(theme)}>Edit</button>}
+          {publication.canPublish&&<button aria-label={'Edit published '+baseName(theme.base)} onClick={()=>applyDesign(theme)}>Edit</button>}
           {publication.canPublish&&<button aria-label={'Unpublish '+baseName(theme.base)} onClick={()=>setPublishAction({type:'clear',base:theme.base})}>Unpublish</button>}
         </div>)}
-        {library.themes.map(theme => <button key={theme.id} aria-pressed={design.id === theme.id} onClick={() => useDesign(theme)}>
+        {library.themes.map(theme => <button key={theme.id} aria-pressed={design.id === theme.id} onClick={() => applyDesign(theme)}>
           <i style={{background: theme.background, borderColor: theme.accent}}/><span>{theme.name}</span>{library.active === theme.id && <Check size={14}/>}
         </button>)}
         <label className="studio-base-picker"><span>Start from a Sonora theme</span>
-          <select aria-label="Start from a Sonora theme" value="" onChange={e => useDesign(draft(e.target.value as ThemeStyle))}>
+          <select aria-label="Start from a Sonora theme" value="" onChange={e => applyDesign(draft(e.target.value as ThemeStyle))}>
             <option value="" disabled>Choose a starting theme</option>
             {VISUAL_THEMES.map(theme => <option key={theme.id} value={theme.id}>{theme.name}</option>)}
           </select>

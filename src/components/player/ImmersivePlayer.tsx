@@ -70,7 +70,7 @@ function ImmersiveScene({onClose}:{onClose:()=>void}){
    const request=new AbortController();
    const {signal}=request;
    let objectUrl:string|undefined;
-   const useSavedVideo=(saved:{path:string;blob:Blob})=>{
+   const applySavedVideo=(saved:{path:string;blob:Blob})=>{
      if(signal.aborted)return;
      objectUrl=URL.createObjectURL(saved.blob);
      const controlled=navigator.serviceWorker?.controller;
@@ -86,7 +86,7 @@ function ImmersiveScene({onClose}:{onClose:()=>void}){
      if(signal.aborted)return;
      if(saved){
        setAvailableVideoTrack(track.id);
-       if(videoVisible)useSavedVideo(saved);
+       if(videoVisible)applySavedVideo(saved);
        return;
      }
      if(!online){setAvailableVideoTrack(undefined);return;}
@@ -103,7 +103,7 @@ function ImmersiveScene({onClose}:{onClose:()=>void}){
      setAvailableVideoTrack(track.id);
      if(shouldSave){
        const downloaded=await saveFullscreenVideo(id,src,signal).catch(()=>undefined);
-       if(downloaded){useSavedVideo(downloaded);return;}
+       if(downloaded){applySavedVideo(downloaded);return;}
      }
      if(!signal.aborted)setClip({trackId:track.id,src});
    })().catch(()=>{});

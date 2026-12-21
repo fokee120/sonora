@@ -69,7 +69,7 @@ let current=read(),photoUrl:string|null=null,initialized=false;
 let studioTheme: StudioTheme | null = null;
 export const isThemeStudioPreview = window.parent !== window && new URLSearchParams(location.search).get('theme-preview') === '1';
 
-function useStudioDesign(theme: StudioTheme | null, published = false) {
+function applyStudioDesign(theme: StudioTheme | null, published = false) {
  studioTheme = theme && VISUAL_THEMES.some(base => base.id === theme.base) ? theme : null;
  current = read();
  if (studioTheme && (!published || current.preset === 'default')) current = { ...current, style:studioTheme.base, preset:published ? current.preset : 'custom',
@@ -80,8 +80,8 @@ function useStudioDesign(theme: StudioTheme | null, published = false) {
 
 function refreshStudioDesign() {
  const local = getAppliedStudioTheme();
- if (local) useStudioDesign(local);
- else useStudioDesign(getPublishedStudioTheme(read().style),true);
+ if (local) applyStudioDesign(local);
+ else applyStudioDesign(getPublishedStudioTheme(read().style),true);
 }
 function apply(){
  const root=document.documentElement,bg=current.background,light=luminance(bg)>.38;
@@ -166,7 +166,7 @@ export async function initializeAppearance(){
  if(isThemeStudioPreview) {
   window.addEventListener(studioPreview,event=>{
    const theme=readStudioTheme((event as CustomEvent).detail);
-   if(theme)useStudioDesign(theme);
+   if(theme)applyStudioDesign(theme);
   });
   apply();
  } else {

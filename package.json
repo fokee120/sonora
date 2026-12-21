@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -17,7 +17,8 @@
     "screenshots": "node scripts/capture-screenshots.mjs",
     "build:ios": "vite build --mode capacitor",
     "cap:sync": "npm run build:ios && cap sync ios",
-    "cap:open": "cap open ios"
+    "cap:open": "cap open ios",
+    "lint:hooks": "eslint src"
   },
   "dependencies": {
     "@capacitor/app": "^8.1.2",
@@ -53,8 +54,11 @@
     "@playwright/test": "^1.58.2",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
+    "@typescript-eslint/parser": "^8.76.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",

@@ -146,6 +146,13 @@ jobs:
           for (const name of required) console.log(`${name}: ${deps[name]}`);
           NODE
 
+      # Conditional hooks crash at runtime only (React #310 on PC-server
+      # Connect, v1.1.0) — tsc cannot see them, so gate the build on it.
+      - name: Check React hooks rules
+        run: |
+          set -euo pipefail
+          npm run lint:hooks
+
       # build:ios = vite build --mode capacitor (.env.capacitor sets
       # LOCAL_ONLY + HIDE_COMICS and gates off the PWA/service worker).
       # Never `npm run build` here: it also bundles dist/server.cjs.
