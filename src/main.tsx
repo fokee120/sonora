@@ -36,8 +36,8 @@ async function start() {
     createRoot(app).render(<ThemeStudio />);
     return;
   }
-  initializeNativeShell();
-  initializeCloudAccount();
+  try { initializeNativeShell(); } catch (error) { console.warn('Native shell init failed:', error); }
+  try { initializeCloudAccount(); } catch (error) { console.warn('Account init failed:', error); }
   void initializeAppearance();
   if (!isThemeStudioPreview) startAeroIntro(app);
   createRoot(app).render(
@@ -50,4 +50,14 @@ async function start() {
   if (!LOCAL_ONLY && !isThemeStudioPreview) void prepareOfflineApp();
 }
 
-void start();
+start().catch(error => {
+  console.error('Sonora startup failed:', error);
+  const app = document.getElementById('root');
+  if (app && !app.querySelector('.app-shell')) {
+    app.innerHTML = '';
+    const box = document.createElement('div');
+    box.style.cssText = 'min-height:100dvh;box-sizing:border-box;padding:48px 24px;background:#101312;color:#f1f5f2;font:14px/1.5 -apple-system,system-ui,sans-serif;white-space:pre-wrap;word-break:break-word';
+    box.textContent = 'Sonora could not start.\n\n' + String(error instanceof Error ? error.message : error) + '\n\nScreenshot this and send it to Iris.';
+    app.appendChild(box);
+  }
+});

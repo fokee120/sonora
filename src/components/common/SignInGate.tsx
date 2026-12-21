@@ -3,13 +3,15 @@ import { Clock3, LockKeyhole, RefreshCw } from 'lucide-react';
 import { useNetworkMonitor } from '../../hooks/useNetworkState.js';
 import { useCloudAccount, initializeCloudAccount, hasAccountAccess, refreshCloudSession, signOutCloud } from '../../lib/cloudAccount.js';
 import { AccountCard } from '../settings/AccountCard.js';
+import { LOCAL_ONLY } from '../../lib/localOnly.js';
 
 export function SignInGate({ children }: { children: React.ReactNode }) {
   const account = useCloudAccount();
   useNetworkMonitor();
   useEffect(() => initializeCloudAccount(), []);
 
-  if (hasAccountAccess()) return <>{children}</>;
+  // Local-only (iOS IPA): no sign-in exists; never gate on session state.
+  if (LOCAL_ONLY || hasAccountAccess()) return <>{children}</>;
   if (!account.ready) return <main className="min-h-dvh bg-[var(--bg)]" aria-busy="true">
     <p className="sr-only" role="status">Opening Sonora…</p>
   </main>;

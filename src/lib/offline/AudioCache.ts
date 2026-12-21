@@ -73,7 +73,7 @@ class AudioCache {
     private current = '';
     private metadata = new Map<string, CacheMeta>();
     private limit = 2 * GB;
-    private settingsChannel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel('sonora-audio-cache-limit');
+    private settingsChannel = (() => { try { return typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel('sonora-audio-cache-limit'); } catch { return undefined; } })();
     private ready = this.initialize();
     private async initialize() {
         const db = await getDB();

@@ -18,7 +18,43 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
   </head>
   <body class="bg-[#101312] text-white antialiased selection:bg-blue-600 selection:text-white overflow-hidden select-none">
-    <div id="root"></div>
+    <div id="root"><div style="min-height:100dvh;display:grid;place-items:center;background:#101312;color:#b8e4cc;font:600 15px -apple-system,system-ui,sans-serif;letter-spacing:.18em">SONORA</div></div>
+    <script>
+      // Boot fallback: if the bundle fails to load/run (seen as a blank
+      // black screen in the iOS app), show the error instead of nothing.
+      (function () {
+        var shown = false;
+        function show(message) {
+          if (shown) return; shown = true;
+          var root = document.getElementById('root');
+          if (!root) return;
+          root.innerHTML = '';
+          var box = document.createElement('div');
+          box.style.cssText = 'min-height:100dvh;box-sizing:border-box;padding:48px 24px;background:#101312;color:#f1f5f2;font:14px/1.5 -apple-system,system-ui,sans-serif;white-space:pre-wrap;word-break:break-word';
+          box.textContent = 'Sonora could not start.\n\n' + message + '\n\nScreenshot this and send it to Iris.';
+          root.appendChild(box);
+        }
+        window.addEventListener('error', function (event) {
+          var root = document.getElementById('root');
+          if (root && root.childElementCount <= 1 && !root.querySelector('.app-shell')) {
+            show(String(event.message || event.error || 'Unknown startup error'));
+          }
+        });
+        window.addEventListener('unhandledrejection', function (event) {
+          var root = document.getElementById('root');
+          if (root && !root.querySelector('.app-shell')) {
+            var reason = event.reason;
+            show(String((reason && reason.message) || reason || 'Unknown startup error'));
+          }
+        });
+        setTimeout(function () {
+          var root = document.getElementById('root');
+          if (root && !root.querySelector('.app-shell') && root.textContent.trim() === 'SONORA') {
+            show('Still loading after 12 seconds. The app bundle may have failed to start.');
+          }
+        }, 12000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

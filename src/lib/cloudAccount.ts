@@ -14,7 +14,9 @@ let state:AccountState={profile:null,clientId:'',nonce:'',status:'',busy:false,r
 let runningTask:Promise<void>|null=null;
 let sessionRefresh:Promise<void>|null=null, sessionVersion=0;
 const listeners=new Set<()=>void>();const emit=(patch:Partial<AccountState>)=>{state={...state,...patch};for(const fn of listeners)fn();window.dispatchEvent(new Event('sonora:account-access'));};
-const accountChannel = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('sonora:account-session') : null;
+// WKWebView may expose BroadcastChannel but throw on construction; a
+// top-level throw here blanks the whole app, so never let it escape.
+const accountChannel = (() => { try { return typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('sonora:account-session') : null; } catch { return null; } })();
 const pendingAccountTransitions = new Set<string>();
 let accountTransitionSequence = 0;
 const announceAccountTransition = (phase: 'start' | 'settled', id?: string) => {
@@ -290,8 +292,17 @@ export function refreshCloudSession():Promise<void>{
   // owner-guarded writes with owner 'guest') works untouched.
   if(state.ready&&state.profile?.uid==='guest'&&hasAccountAccess())return Promise.resolve();
   if(sessionRefresh)return sessionRefresh;
-  sessionRefresh=acceptCloudSession({uid:'guest',displayName:'Guest'},Date.now()+365*24*3600*1000,'approved')
-   .catch(()=>{emit({ready:true,sessionUnavailable:true,status:'Your library is saved on this device.'});})
+  // Open the gate immediately: the guest session must not wait on
+  // IndexedDB, whose open/transaction can hang in WKWebView and leave
+  // SignInGate on its blank not-ready screen forever. The local-account
+  // switch still runs (and persists owner/profile) in the background.
+  const expiresAt=Date.now()+365*24*3600*1000;
+  emit({profile:{uid:'guest',displayName:'Guest'},access:'approved',ready:true,authenticated:true,offlineUntil:expiresAt,sessionUnavailable:false,status:''});
+  sessionRefresh=Promise.race([
+    acceptCloudSession({uid:'guest',displayName:'Guest'},expiresAt,'approved'),
+    new Promise<void>(resolve=>setTimeout(resolve,8000)),
+  ])
+   .catch(()=>{emit({ready:true,sessionUnavailable:false,status:'Your library is saved on this device.'});})
    .finally(()=>{sessionRefresh=null;});
   return sessionRefresh;
  }
