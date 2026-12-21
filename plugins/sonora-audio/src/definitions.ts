@@ -101,9 +101,21 @@ export interface DownloadOptions {
   headers?: Record<string, string>;
   /**
    * Use a background URLSession (survives app suspension; requires the
-   * AppDelegate forwarding in README). Default true.
+   * AppDelegate forwarding in README). Default true. Ignored when
+   * `contentLength` enables the segmented path.
    */
   background?: boolean;
+  /**
+   * Exact total size in bytes, when known (e.g. the resolver's
+   * contentLength for googlevideo itag 140). Enables the segmented
+   * parallel ranged download: googlevideo paces a single connection, so
+   * parallel chunks are several times faster. Segmented downloads run on
+   * a foreground session with a background-task assertion (~30 s grace
+   * after backgrounding; uninterrupted while audio plays) and are not
+   * resumable — omit this for unknown-length URLs (podcasts) to keep the
+   * single background-session task with resume data.
+   */
+  contentLength?: number;
 }
 
 export type PlaybackState =
@@ -309,6 +321,8 @@ export interface SonoraAudioPlugin {
   /**
    * Cancel a download. With `saveResumeData` (default true) resume data is
    * persisted so `resumeDownload` can continue with a ranged request.
+   * Segmented downloads (see `contentLength`) have no resume data and
+   * always report `resumable: false`.
    */
   cancelDownload(options: { id: string; saveResumeData?: boolean }): Promise<{ resumable: boolean }>;
   /** Resume from saved resume data; falls back to a fresh download of

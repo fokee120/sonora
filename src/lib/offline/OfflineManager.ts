@@ -26,8 +26,10 @@ export class OfflineManager {
   private gatePaused = new Set<string>();
   private downloadQueue: Track[] = [];
   private runningDownloads = 0;
-  // Local-only ranged downloads pace per connection; don't hammer googlevideo.
-  private readonly maxConcurrentDownloads = LOCAL_ONLY ? 3 : 20;
+  // Local-only downloads are segmented/parallel per track (native 6
+  // workers, TS fallback 4); googlevideo paces per IP in aggregate, so
+  // fewer tracks at once finishes each song sooner without hammering it.
+  private readonly maxConcurrentDownloads = LOCAL_ONLY ? 2 : 20;
   private listeners: Set<Listener> = new Set();
   private downloadsCache = new Map<string, DownloadState>();
   private playlistBatches = new Map<string, { cancelled: boolean }>();

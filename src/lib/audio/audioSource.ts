@@ -76,23 +76,146 @@ export async function resolveTrackStreamUrl(track: Track, signal?: AbortSignal):
 type DownloadProgress = { phase: 'preparing' | 'recording' | 'fetching' | 'finalizing' | 'waiting_transfer'; progress: number; recordedSeconds: number; sourceDuration: number; sourceBytesDownloaded?: number; sourceTotalBytes?: number };
 
 /**
- * Ranged download of a resolved m4a (2 MiB chunks, sequential — googlevideo
- * paces ranges). On 403/410 the URL is re-resolved once and the download
- * resumes at the current offset (same itag 140 representation).
+ * Ranged download of a resolved m4a. googlevideo paces a non-ranged GET
+ * to ~0.03 MiB/s and ranged chunks to ~0.5 MiB/s sequential (measured
+ * 2026-12-21), so chunks are fetched by parallel workers. On 403/410 the URL is
+ * re-resolved once (shared across workers) and unfinished chunks retry
+ * against the fresh URL at their offsets (same itag 140 representation).
+ * Unknown total length falls back to sequential chunks.
  */
+const DOWNLOAD_CHUNK_BYTES = 1024 * 1024;
+const DOWNLOAD_WORKERS = 4;
+
 async function fetchResolvedAudio(videoId: string, signal?: AbortSignal, onProgress?: (state: DownloadProgress) => Promise<void>): Promise<Response> {
   const { resolveStream, handleStreamForbidden } = await import('../innertube/resolver.js');
   const { httpRequest } = await import('../innertube/transport.js');
   let resolved = await resolveStream(videoId, { signal });
+  const total = resolved.contentLength || 0;
+  if (!total) return fetchResolvedAudioSequential(videoId, resolved, signal, onProgress);
+
+  const buffer = new Uint8Array(total);
   let url = resolved.url;
-  let total = resolved.contentLength || 0;
+  let generation = 0;
+  let reResolved = false;
+  let reResolvePromise: Promise<void> | null = null;
+  let nextStart = 0;
+  let received = 0;
+  let wholeFile = false;
+  let failure: Error | null = null;
+  let progressChain: Promise<void> = Promise.resolve();
+
+  const reportProgress = () => {
+    if (!onProgress) return;
+    const snapshot = received;
+    progressChain = progressChain.then(() => onProgress({
+      phase: 'fetching',
+      progress: Math.min(95, Math.round((snapshot / total) * 95)),
+      recordedSeconds: 0,
+      sourceDuration: resolved.durationSeconds || 0,
+      sourceBytesDownloaded: snapshot,
+      sourceTotalBytes: total,
+    })).catch(() => {});
+  };
+
+  const reResolve = (): Promise<void> => {
+    reResolvePromise ??= (async () => {
+      const fresh = await handleStreamForbidden(videoId, signal);
+      if (fresh.contentLength && fresh.contentLength !== total) {
+        throw new Error('YouTube returned a different audio file. Please retry.');
+      }
+      resolved = fresh;
+      url = fresh.url;
+      generation++;
+    })();
+    return reResolvePromise;
+  };
+
+  const fetchChunk = async (start: number, expected: number): Promise<void> => {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      signal?.throwIfAborted();
+      if (wholeFile) return;
+      const chunkGeneration = generation;
+      const result = await httpRequest<ArrayBuffer>({
+        url,
+        responseType: 'arraybuffer',
+        timeoutMs: 120_000,
+        signal,
+        headers: { Range: `bytes=${start}-${start + expected - 1}` },
+      });
+      if (result.status === 403 || result.status === 410) {
+        if (generation !== chunkGeneration) continue; // another worker refreshed the URL
+        if (reResolvePromise) { await reResolvePromise; continue; }
+        if (reResolved) throw new Error('YouTube refused the audio download. Try again.');
+        reResolved = true;
+        await reResolve();
+        continue;
+      }
+      if (result.status !== 206 && result.status !== 200) {
+        throw new Error('Audio download failed (HTTP ' + result.status + '). Please retry.');
+      }
+      const bytes = new Uint8Array(result.data);
+      if (result.status === 200 && bytes.length === total) {
+        // Range ignored: whole body in hand, other workers can stop.
+        buffer.set(bytes, 0);
+        wholeFile = true;
+        received = total;
+        reportProgress();
+        return;
+      }
+      if (bytes.length !== expected) continue; // short read: retry the chunk
+      if (wholeFile) return;
+      buffer.set(bytes, start);
+      received += bytes.length;
+      reportProgress();
+      return;
+    }
+    throw new Error('Audio download failed. Please retry.');
+  };
+
+  const worker = async (): Promise<void> => {
+    try {
+      for (;;) {
+        if (failure || wholeFile) return;
+        signal?.throwIfAborted();
+        const start = nextStart;
+        nextStart += DOWNLOAD_CHUNK_BYTES;
+        if (start >= total) return;
+        await fetchChunk(start, Math.min(DOWNLOAD_CHUNK_BYTES, total - start));
+      }
+    } catch (error) {
+      failure ??= error instanceof Error ? error : new Error(String(error));
+    }
+  };
+
+  await Promise.all(Array.from({ length: DOWNLOAD_WORKERS }, () => worker()));
+  await progressChain;
+  signal?.throwIfAborted();
+  if (failure) throw failure;
+  if (received < total) throw new Error('The audio provider returned an incomplete file.');
+  const blob = new Blob([buffer as BlobPart], { type: resolved.mimeType || 'audio/mp4' });
+  return new Response(blob, {
+    headers: { 'Content-Type': blob.type, 'Content-Length': String(blob.size) },
+  });
+}
+
+/** Sequential ranged download for streams with unknown total length. */
+async function fetchResolvedAudioSequential(
+  videoId: string,
+  initial: Awaited<ReturnType<typeof import('../innertube/resolver.js').resolveStream>>,
+  signal?: AbortSignal,
+  onProgress?: (state: DownloadProgress) => Promise<void>,
+): Promise<Response> {
+  const { handleStreamForbidden } = await import('../innertube/resolver.js');
+  const { httpRequest } = await import('../innertube/transport.js');
+  let resolved = initial;
+  let url = resolved.url;
+  let total = 0;
   let received = 0;
   let reResolved = false;
   const chunks: Uint8Array[] = [];
-  const CHUNK = 2 * 1024 * 1024;
   while (!total || received < total) {
     signal?.throwIfAborted();
-    const end = total ? Math.min(received + CHUNK, total) - 1 : received + CHUNK - 1;
+    const end = total ? Math.min(received + DOWNLOAD_CHUNK_BYTES, total) - 1 : received + DOWNLOAD_CHUNK_BYTES - 1;
     const result = await httpRequest<ArrayBuffer>({
       url,
       responseType: 'arraybuffer',
@@ -105,7 +228,6 @@ async function fetchResolvedAudio(videoId: string, signal?: AbortSignal, onProgr
       reResolved = true;
       resolved = await handleStreamForbidden(videoId, signal);
       url = resolved.url;
-      if (resolved.contentLength) total = resolved.contentLength;
       continue;
     }
     if (result.status !== 206 && result.status !== 200) {
@@ -134,7 +256,7 @@ async function fetchResolvedAudio(videoId: string, signal?: AbortSignal, onProgr
         sourceTotalBytes: total,
       });
     }
-    if (bytes.length < CHUNK && !total) break;
+    if (bytes.length < DOWNLOAD_CHUNK_BYTES && !total) break;
   }
   if (!received) throw new Error('The audio provider returned an empty file.');
   const blob = new Blob(chunks as BlobPart[], { type: resolved.mimeType || 'audio/mp4' });
@@ -148,11 +270,17 @@ async function fetchResolvedAudio(videoId: string, signal?: AbortSignal, onProgr
  * path. Returns false when the plugin is unavailable so callers fall back
  * to the ranged TS download above.
  *
+ * Passing the resolver's contentLength opts into the plugin's segmented
+ * parallel download (googlevideo paces a single connection); podcasts
+ * have no known length and keep the single background-session task.
+ *
  * Plugin contract: `download()` resolves when the task starts, not when
  * the file lands — completion/failure arrive as downloadComplete /
  * downloadError events, so this awaits those (matched by id) before
  * reporting success. Progress events carry bytesWritten and a 0-1
- * fraction (-1 when the total is unknown).
+ * fraction (-1 when the total is unknown). A 403/410 (expired/IP-bound
+ * URL) re-resolves once and retries, mirroring fetchResolvedAudio;
+ * without that, the caller's retry would reuse the cached dead URL.
  */
 export async function tryNativeDownload(
   track: Track, path: string, id: string,
@@ -161,38 +289,75 @@ export async function tryNativeDownload(
   if (!LOCAL_ONLY) return false;
   const { SonoraAudio, isNativePlayerAvailable } = await import('../nativePlayer.js');
   if (!isNativePlayerAvailable()) return false;
-  const url = track.source === 'podcast' && track.mediaUrl
-    ? track.mediaUrl
-    : await resolveTrackStreamUrl({ ...track, sourceId: downloadVideoId(track) });
+  const isPodcast = track.source === 'podcast' && !!track.mediaUrl;
+  let url: string;
+  let contentLength: number | undefined;
+  let duration = track.duration || 0;
+  if (isPodcast) {
+    url = track.mediaUrl!;
+  } else {
+    const { resolveStream } = await import('../innertube/resolver.js');
+    const resolved = await resolveStream(downloadVideoId(track));
+    url = resolved.url;
+    contentLength = resolved.contentLength || undefined;
+    duration = resolved.durationSeconds || duration;
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await runNativeDownload(SonoraAudio, { url, path, id, contentLength }, duration, onProgress);
+      return true;
+    } catch (error) {
+      const forbidden = (error as { needsReresolve?: boolean }).needsReresolve === true;
+      if (isPodcast || attempt > 0 || !forbidden) throw error;
+      const { handleStreamForbidden } = await import('../innertube/resolver.js');
+      const fresh = await handleStreamForbidden(downloadVideoId(track));
+      url = fresh.url;
+      contentLength = fresh.contentLength || undefined;
+    }
+  }
+}
+
+type NativeDownloadPlugin = typeof import('../nativePlayer.js').SonoraAudio;
+
+async function runNativeDownload(
+  SonoraAudio: NativeDownloadPlugin,
+  options: { url: string; path: string; id: string; contentLength?: number },
+  duration: number,
+  onProgress?: (state: DownloadProgress) => Promise<void>,
+): Promise<void> {
   const handles: Array<{ remove: () => Promise<void> }> = [];
   try {
-    const completion = new Promise<void>((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       void (async () => {
         handles.push(await SonoraAudio.addListener('downloadComplete', (event) => {
-          if (event.id === id) resolve();
+          if (event.id === options.id) resolve();
         }));
         handles.push(await SonoraAudio.addListener('downloadError', (event) => {
-          if (event.id === id) reject(new Error(event.message || 'Native download failed'));
+          if (event.id !== options.id) return;
+          const error = new Error(event.message || 'Native download failed') as Error & {
+            needsReresolve?: boolean; httpStatus?: number;
+          };
+          error.needsReresolve = event.needsReresolve;
+          error.httpStatus = event.httpStatus;
+          reject(error);
         }));
         if (onProgress) {
           handles.push(await SonoraAudio.addListener('downloadProgress', (event) => {
-            if (event.id !== id) return;
+            if (event.id !== options.id) return;
             const fraction = event.progress >= 0
               ? event.progress
               : (event.totalBytes > 0 ? event.bytesWritten / event.totalBytes : 0);
             void onProgress({
               phase: 'fetching',
               progress: Math.min(95, Math.max(0, fraction * 100)),
-              recordedSeconds: 0, sourceDuration: track.duration || 0,
+              recordedSeconds: 0, sourceDuration: duration,
               sourceBytesDownloaded: event.bytesWritten, sourceTotalBytes: event.totalBytes,
             });
           }));
         }
-        await SonoraAudio.download({ url, path, id });
+        await SonoraAudio.download(options);
       })().catch(reject);
     });
-    await completion;
-    return true;
   } finally {
     for (const handle of handles) await handle.remove().catch(() => {});
   }

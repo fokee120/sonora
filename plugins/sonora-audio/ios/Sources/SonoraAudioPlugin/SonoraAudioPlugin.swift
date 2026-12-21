@@ -216,7 +216,8 @@ public class SonoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         do {
             try DownloadManager.shared.start(
                 id: options.id, url: options.url, destination: options.destination,
-                headers: options.headers, background: options.background)
+                headers: options.headers, background: options.background,
+                contentLength: options.contentLength)
             call.resolve(["id": options.id, "path": options.destination.path])
         } catch let error as SonoraAudioError {
             call.reject(error.message)
@@ -241,7 +242,8 @@ public class SonoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         do {
             let resumed = try DownloadManager.shared.resume(
                 id: options.id, url: options.url, destination: options.destination,
-                headers: options.headers, background: options.background)
+                headers: options.headers, background: options.background,
+                contentLength: options.contentLength)
             call.resolve([
                 "id": options.id,
                 "path": options.destination.path,
@@ -334,6 +336,7 @@ public class SonoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let destination: URL
         let headers: [String: String]
         let background: Bool
+        let contentLength: Int64?
     }
 
     private func downloadOptions(from call: CAPPluginCall) -> DownloadOptions? {
@@ -358,11 +361,15 @@ public class SonoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             }
         }
+        // Known total size opts into the segmented parallel download;
+        // absent/unknown keeps the single background-session task.
+        let contentLength = (call.options["contentLength"] as? NSNumber)?.int64Value
         return DownloadOptions(
             id: id,
             url: url,
             destination: PathResolver.resolve(path),
             headers: headers,
-            background: call.getBool("background") ?? true)
+            background: call.getBool("background") ?? true,
+            contentLength: contentLength.flatMap { $0 > 0 ? $0 : nil })
     }
 }
