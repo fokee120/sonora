@@ -22,8 +22,44 @@ const guestProfile={uid:'guest',email:'',displayName:'Guest'};
 const guestAccount=()=>({uid:'guest',expires:Date.now()+365*86400000,name:'Guest',email:'',sharedPlayback:false,access:'approved' as AccountAccess,requestedAt:0});
 const secure=(req:express.Request)=>req.secure||req.headers['x-forwarded-proto']==='https';
 const options=(req:express.Request)=>({httpOnly:true,secure:secure(req),sameSite:'lax' as const,path:'/'});
-function read(filename=file()){try{return JSON.parse(fs.readFileSync(filename,'utf8'));}catch(e:any){if(e.code==='ENOENT')return {accounts:{},sessions:{}};throw e;}}
+function read(filename=file()){try{return JSON.parse(fs.readFileSync(filename,'utf8'));}catch(e:any){if(e.code==='ENOENT')return {accounts:{},sessions:{},deviceTokens:{}};throw e;}}
 type Session = { uid: string; expires: number };
+// Device tokens are long-lived credentials for the native app, minted from a
+// signed-in web session (POST /device-token) so the app never needs Google
+// sign-in. Only the sha256 hash is stored, like sessions. They expire after
+// one year, can be listed/revoked from the web UI, and are accepted as
+// `Authorization: Bearer <token>` or as the sonora_session cookie value.
+// A device token cannot mint, list or revoke tokens: that requires a real
+// browser session cookie, so a leaked token cannot create its own successor.
+export type DeviceToken = { uid: string; label: string; createdAt: number; lastUsedAt: number; expiresAt: number };
+const DEVICE_TOKEN_PREFIX = 'sonora_dev_';
+const DEVICE_TOKEN_TTL = 365 * 86400000;
+const DEVICE_TOKEN_LIMIT = 10;
+const deviceTokensOf = (data: any): Record<string, DeviceToken> =>
+  data?.deviceTokens && typeof data.deviceTokens === 'object' && !Array.isArray(data.deviceTokens) ? data.deviceTokens : {};
+const bearerToken = (req: express.Request) => {
+  const match = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''));
+  return match && match[1].length <= 200 ? match[1] : undefined;
+};
+function lookupDeviceToken(tokens: Record<string, DeviceToken>, token: string | undefined) {
+  if (!token || !token.startsWith(DEVICE_TOKEN_PREFIX)) return undefined;
+  const key = hash(token), record = tokens[key];
+  return record && record.expiresAt > Date.now() ? { key, record } : undefined;
+}
+// lastUsedAt is display metadata, not worth a full library-file rewrite per
+// request (authenticatedAccount runs on a 1s stream poll): persist at most
+// once an hour per token, guarded in memory as well as by the stored value.
+const deviceTokenTouched = new Map<string, number>();
+function touchDeviceToken(key: string, record: DeviceToken, filename = file()) {
+  const now = Date.now();
+  if (now - record.lastUsedAt < 3600000 || now - (deviceTokenTouched.get(key) || 0) < 3600000) return;
+  deviceTokenTouched.set(key, now);
+  record.lastUsedAt = now;
+  try {
+    const data = read(filename), tokens = deviceTokensOf(data);
+    if (tokens[key]) { tokens[key].lastUsedAt = now; data.deviceTokens = tokens; write(data, filename); }
+  } catch {}
+}
 export type AccountAccess = 'pending' | 'approved' | 'blocked';
 type AccountIdentity = { name: string; email: string; sharedPlayback: boolean; access: AccountAccess; requestedAt: number };
 // Records created before access controls went live keep their existing access.
@@ -31,7 +67,7 @@ const accessOf = (account: any): AccountAccess => {
  if(account?.access==='blocked')return 'blocked';
  return account&&(account.access===undefined||account.access==='approved')?'approved':'pending';
 };
-let identityCache: { version: string; accounts: Map<string, AccountIdentity>; profiles: Map<string, any>; sessions: Record<string, Session> } | undefined;
+let identityCache: { version: string; accounts: Map<string, AccountIdentity>; profiles: Map<string, any>; sessions: Record<string, Session>; deviceTokens: Record<string, DeviceToken> } | undefined;
 
 // Playback checks and progress polls only need identity and session metadata.
 // Keep library contents out of this cache and notice atomic file replacements.
@@ -52,7 +88,7 @@ function identities(filename: string) {
       sharedPlayback: account.experimentalSharedPlayback === true,
     });
   }
-  return identityCache = { version, accounts, profiles, sessions: data.sessions };
+  return identityCache = { version, accounts, profiles, sessions: data.sessions, deviceTokens: deviceTokensOf(data) };
 }
 
 function write(value:any,filename=file()){fs.mkdirSync(path.dirname(filename),{recursive:true});fs.writeFileSync(filename+'.tmp',JSON.stringify(value));fs.renameSync(filename+'.tmp',filename);identityCache=undefined;}
@@ -66,18 +102,61 @@ export function setGoogleAccountAccess(uid: string, access: AccountAccess, filen
   write(data, filename);
   return true;
 }
-function session(req:express.Request,data:any){const token=cookies(req).sonora_session;if(!token)return;const saved=data.sessions[hash(token)];if(saved?.expires>Date.now())return saved;}
-function sameOrigin(req:express.Request){if(authDisabled())return true;return new Set([process.env.SONORA_PUBLIC_ORIGIN||'https://enzo-pc.tail1214fa.ts.net:8443','http://localhost:4173','http://127.0.0.1:4175','http://localhost:3000']).has(String(req.headers.origin||''));}
+// Credential precedence, identical in session() and authenticatedAccount() so
+// the gate and the route handlers always agree on who is calling: a valid
+// bearer device token first, then the sonora_session cookie, which may hold
+// either a browser session or a device token.
+function session(req: express.Request, data: any): Session | undefined {
+  const bearer = lookupDeviceToken(deviceTokensOf(data), bearerToken(req));
+  if (bearer) { touchDeviceToken(bearer.key, bearer.record); return { uid: bearer.record.uid, expires: bearer.record.expiresAt }; }
+  const token = cookies(req).sonora_session;
+  if (!token) return undefined;
+  const saved = data.sessions[hash(token)];
+  if (saved?.expires > Date.now()) return saved;
+  const device = lookupDeviceToken(deviceTokensOf(data), token);
+  if (device) { touchDeviceToken(device.key, device.record); return { uid: device.record.uid, expires: device.record.expiresAt }; }
+  return undefined;
+}
+// A browser session cookie only — device tokens deliberately do not qualify.
+// Token management (mint/list/revoke) requires this.
+function browserSession(req: express.Request, data: any): Session | undefined {
+  const token = cookies(req).sonora_session;
+  if (!token) return undefined;
+  const saved = data.sessions[hash(token)];
+  return saved?.expires > Date.now() ? saved : undefined;
+}
+// Bearer credentials are not ambient authority (a cross-site form cannot set
+// an Authorization header), so a *valid* device token satisfies the origin
+// check on routes the native app calls — its WKWebView origin
+// (capacitor://localhost) is never in the allowlist. Cookie-only requests
+// keep the strict allowlist exactly as before.
+function sameOrigin(req: express.Request, allowBearer = false) {
+  if (authDisabled()) return true;
+  if (new Set([process.env.SONORA_PUBLIC_ORIGIN || 'https://enzo-pc.tail1214fa.ts.net:8443', 'http://localhost:4173', 'http://127.0.0.1:4175', 'http://localhost:3000']).has(String(req.headers.origin || ''))) return true;
+  if (!allowBearer) return false;
+  try { return !!lookupDeviceToken(identities(file()).deviceTokens, bearerToken(req)); } catch { return false; }
+}
 export function sharedPlaybackEnabled(uid:string){return identities(file()).accounts.get(uid)?.sharedPlayback===true;}
 export function setSharedPlayback(uid:string,enabled:boolean){const d=read();if(!d.accounts[uid])throw Error('Account missing');d.accounts[uid].experimentalSharedPlayback=enabled;write(d);}
 export function authenticatedAccount(req: express.Request, filename = file()): (Session & AccountIdentity) | undefined {
-  const token = cookies(req).sonora_session;
-  if (!token) return authDisabled() ? guestAccount() : undefined;
   try {
     const data = identities(filename);
-    const saved = data.sessions[hash(token)];
-    const account = saved && data.accounts.get(saved.uid);
-    if (account && saved.expires > Date.now()) return { ...saved, ...account };
+    const bearer = lookupDeviceToken(data.deviceTokens, bearerToken(req));
+    if (bearer) {
+      const account = data.accounts.get(bearer.record.uid);
+      if (account) { touchDeviceToken(bearer.key, bearer.record, filename); return { uid: bearer.record.uid, expires: bearer.record.expiresAt, ...account }; }
+    }
+    const token = cookies(req).sonora_session;
+    if (token) {
+      const saved = data.sessions[hash(token)];
+      const account = saved && data.accounts.get(saved.uid);
+      if (account && saved.expires > Date.now()) return { ...saved, ...account };
+      const device = lookupDeviceToken(data.deviceTokens, token);
+      if (device) {
+        const deviceAccount = data.accounts.get(device.record.uid);
+        if (deviceAccount) { touchDeviceToken(device.key, device.record, filename); return { uid: device.record.uid, expires: device.record.expiresAt, ...deviceAccount }; }
+      }
+    }
   } catch {}
   if (authDisabled()) return guestAccount();
 }
@@ -95,12 +174,117 @@ export function requireAccount(req:express.Request,res:express.Response,next:exp
  if(!endpoint.startsWith('/api/')||['/api/health','/api/account/session','/api/account/google','/api/account/logout'].includes(endpoint))return next();
  return requireApprovedSession(req,res,next);
 }
-router.get('/session',(req,res)=>{if(authDisabled()&&!cookies(req).sonora_session)return res.json({clientId:'',nonce:'',expiresAt:Date.now()+365*86400000,profile:guestProfile,access:'approved'});try{const data=identities(file()),token=cookies(req).sonora_session,saved=token?data.sessions[hash(token)]:undefined,current=saved?.expires>Date.now()?saved:undefined;if(current){res.clearCookie('sonora_session',{...options(req),path:'/api/account'});res.cookie('sonora_session',token!,{...options(req),maxAge:current.expires-Date.now()});}let nonce=cookies(req).sonora_nonce;if(!nonce){nonce=randomBytes(24).toString('hex');res.cookie('sonora_nonce',nonce,{...options(req),maxAge:600000});}res.json({clientId:clientId(),nonce,expiresAt:current?.expires||0,profile:current?data.profiles.get(current.uid)??null:null,access:current?data.accounts.get(current.uid)?.access??null:null});}catch{res.status(500).json({error:'Account storage could not be read'});}});
+router.get('/session', (req, res) => {
+  try {
+    const data = identities(file());
+    const token = cookies(req).sonora_session;
+    const bearer = lookupDeviceToken(data.deviceTokens, bearerToken(req));
+    const saved = token ? data.sessions[hash(token)] : undefined;
+    const cookieSession = saved?.expires > Date.now() ? saved : undefined;
+    const cookieDevice = cookieSession ? undefined : lookupDeviceToken(data.deviceTokens, token);
+    const device = bearer ?? cookieDevice;
+    if (device) touchDeviceToken(device.key, device.record);
+    const current: Session | undefined = device
+      ? { uid: device.record.uid, expires: device.record.expiresAt }
+      : cookieSession;
+    if (!current && authDisabled() && !token && !bearerToken(req)) {
+      return res.json({ clientId: '', nonce: '', expiresAt: Date.now() + 365 * 86400000, profile: guestProfile, access: 'approved', auth: 'guest' });
+    }
+    if (cookieSession && !device) {
+      res.clearCookie('sonora_session', { ...options(req), path: '/api/account' });
+      res.cookie('sonora_session', token!, { ...options(req), maxAge: cookieSession.expires - Date.now() });
+    }
+    let nonce = cookies(req).sonora_nonce;
+    if (!nonce) { nonce = randomBytes(24).toString('hex'); res.cookie('sonora_nonce', nonce, { ...options(req), maxAge: 600000 }); }
+    res.json({
+      clientId: clientId(), nonce, expiresAt: current?.expires || 0,
+      profile: current ? data.profiles.get(current.uid) ?? null : null,
+      access: current ? data.accounts.get(current.uid)?.access ?? null : null,
+      auth: device ? 'device' : cookieSession ? 'session' : null,
+    });
+  } catch { res.status(500).json({ error: 'Account storage could not be read' }); }
+});
 router.post('/google',async(req,res)=>{if(!sameOrigin(req))return res.sendStatus(403);if(!clientId())return res.status(503).json({error:'Google sign-in is not configured on this server'});try{const credential=req.body?.credential;if(typeof credential!=='string'||credential.length>10000)return res.sendStatus(400);const {OAuth2Client}=await import('google-auth-library');const ticket=await new OAuth2Client(clientId()).verifyIdToken({idToken:credential,audience:clientId()});const payload=ticket.getPayload();if(!payload?.sub||!payload.email_verified||!cookies(req).sonora_nonce||(payload as any).nonce!==cookies(req).sonora_nonce)return res.sendStatus(401);const data=read(),uid=payload.sub;const account=data.accounts[uid]||{collections:{},revision:0,batches:[],access:'pending',requestedAt:Date.now()};account.profile={uid,email:payload.email,displayName:payload.name,photoURL:payload.picture};data.accounts[uid]=account;const token=randomBytes(32).toString('hex');data.sessions[hash(token)]={uid,expires:Date.now()+30*86400000};for(const [key,value]of Object.entries(data.sessions))if((value as any).expires<Date.now())delete data.sessions[key];write(data);res.clearCookie('sonora_nonce',options(req));res.cookie('sonora_session',token,{...options(req),maxAge:30*86400000});res.json({profile:account.profile,expiresAt:data.sessions[hash(token)].expires,access:accessOf(account)});}catch{res.status(401).json({error:'Google sign-in could not be verified. Please try again.'});}});
-router.post('/logout',(req,res)=>{if(!sameOrigin(req))return res.sendStatus(403);try{const data=read(),token=cookies(req).sonora_session;if(session(req,data))res.clearCookie('sonora_visitor',options(req));if(token)delete data.sessions[hash(token)];write(data);res.clearCookie('sonora_session',options(req));res.clearCookie('sonora_session',{...options(req),path:'/api/account'});res.sendStatus(204);}catch{res.sendStatus(500);}});
+// Signing out revokes whatever credential was presented: the browser session
+// and/or a device token (bearer or cookie), so "disconnect" in the app kills
+// that token server-side instead of only forgetting it locally.
+router.post('/logout', (req, res) => {
+  if (!sameOrigin(req, true)) return res.sendStatus(403);
+  try {
+    const data = read(), token = cookies(req).sonora_session;
+    if (session(req, data)) res.clearCookie('sonora_visitor', options(req));
+    if (token) delete data.sessions[hash(token)];
+    const tokens = deviceTokensOf(data);
+    for (const presented of [bearerToken(req), token]) {
+      if (presented?.startsWith(DEVICE_TOKEN_PREFIX)) delete tokens[hash(presented)];
+    }
+    data.deviceTokens = tokens;
+    write(data);
+    res.clearCookie('sonora_session', options(req));
+    res.clearCookie('sonora_session', { ...options(req), path: '/api/account' });
+    res.sendStatus(204);
+  } catch { res.sendStatus(500); }
+});
 router.use(requireApprovedSession);
+
+// Device-token management. All three routes require a real browser session
+// (see browserSession) plus the strict origin check; the plaintext token is
+// returned exactly once, at mint time, and never stored or listed.
+const deviceTokenView = ([key, record]: [string, DeviceToken]) => ({
+  id: key.slice(0, 12), label: record.label, createdAt: record.createdAt,
+  lastUsedAt: record.lastUsedAt, expiresAt: record.expiresAt,
+});
+router.post('/device-token', (req, res) => {
+  if (!sameOrigin(req)) return res.sendStatus(403);
+  if (authDisabled()) return res.status(400).json({ error: 'auth_disabled', message: 'Device tokens need Google sign-in, which is disabled on this server.' });
+  try {
+    const data = read(), me = browserSession(req, data);
+    if (!me) return res.status(401).json({ error: 'session_required', message: 'Sign in on the web to create a device token.' });
+    if (req.body?.label !== undefined && typeof req.body.label !== 'string') return res.sendStatus(400);
+    const label = String(req.body?.label || '').trim().slice(0, 60) || 'iPhone app';
+    const tokens = deviceTokensOf(data), now = Date.now();
+    for (const [key, record] of Object.entries(tokens)) if (record.expiresAt <= now) delete tokens[key];
+    if (Object.values(tokens).filter(record => record.uid === me.uid).length >= DEVICE_TOKEN_LIMIT) {
+      return res.status(409).json({ error: 'device_token_limit', message: `This account already has ${DEVICE_TOKEN_LIMIT} device tokens. Revoke one first.` });
+    }
+    const token = DEVICE_TOKEN_PREFIX + randomBytes(24).toString('hex');
+    const record: DeviceToken = { uid: me.uid, label, createdAt: now, lastUsedAt: 0, expiresAt: now + DEVICE_TOKEN_TTL };
+    tokens[hash(token)] = record;
+    data.deviceTokens = tokens;
+    write(data);
+    res.status(201).json({ token, ...deviceTokenView([hash(token), record]) });
+  } catch { res.status(500).json({ error: 'The device token could not be created.' }); }
+});
+router.get('/device-tokens', (req, res) => {
+  try {
+    const data = read(), me = browserSession(req, data);
+    if (!me) return res.status(401).json({ error: 'session_required', message: 'Sign in on the web to manage device tokens.' });
+    const tokens = Object.entries(deviceTokensOf(data))
+      .filter(([, record]) => record.uid === me.uid && record.expiresAt > Date.now())
+      .sort((a, b) => b[1].createdAt - a[1].createdAt)
+      .map(deviceTokenView);
+    res.json({ tokens });
+  } catch { res.status(500).json({ error: 'Device tokens could not be read.' }); }
+});
+router.delete('/device-token/:id', (req, res) => {
+  if (!sameOrigin(req)) return res.sendStatus(403);
+  try {
+    const data = read(), me = browserSession(req, data);
+    if (!me) return res.status(401).json({ error: 'session_required', message: 'Sign in on the web to manage device tokens.' });
+    const id = String(req.params.id).toLowerCase();
+    if (!/^[a-f0-9]{8,64}$/.test(id)) return res.sendStatus(400);
+    const tokens = deviceTokensOf(data);
+    const matches = Object.keys(tokens).filter(key => key.startsWith(id) && tokens[key].uid === me.uid);
+    if (!matches.length) return res.sendStatus(404);
+    if (matches.length > 1) return res.status(409).json({ error: 'ambiguous_id', message: 'That token id matches more than one token.' });
+    delete tokens[matches[0]];
+    data.deviceTokens = tokens;
+    write(data);
+    res.sendStatus(204);
+  } catch { res.status(500).json({ error: 'The device token could not be revoked.' }); }
+});
 const allowed=new Set(['tracks','playlists','favorites','history','albums','artists','preferences']);
-router.post('/library',(req,res)=>{if(!sameOrigin(req))return res.sendStatus(403);try{const data=read(),current=session(req,data)??(authDisabled()?{uid:'guest',expires:0}:undefined);if(!current||req.body?.accountUid!==current.uid)return res.sendStatus(401);data.accounts[current.uid]??={collections:{},revision:0,batches:[],access:'approved',profile:guestProfile};const {batch,changes}=req.body||{};if(typeof batch!=='string'||batch.length>100||!Array.isArray(changes)||changes.length>50000)return res.sendStatus(400);for(const op of changes)if(!allowed.has(op.collection)||typeof op.id!=='string'||op.id.length>512||['__proto__','constructor','prototype'].includes(op.id)||(op.value!==null&&(typeof op.value!=='object'||Array.isArray(op.value))))return res.sendStatus(400);const account=data.accounts[current.uid];if(!changes.length&&req.body.revision===account.revision)return res.json({unchanged:true,revision:account.revision});if(!account.batches.includes(batch)){for(const op of changes){const collection=account.collections[op.collection]??={};if(op.value===null){delete collection[op.id];continue;}let value=op.value;const remote=collection[op.id];if(op.collection==='playlists'&&op.base&&!remote)continue;if(op.collection==='playlists'&&remote&&op.base)value=mergePlaylistEdit(remote,op.base,op.value);collection[op.id]=value;}account.revision++;account.batches.push(batch);account.batches=account.batches.slice(-1000);write(data);}res.json({collections:account.collections,revision:account.revision});}catch{res.status(500).json({error:'Your library could not be synced. Changes stay saved on this device.'});}});
+router.post('/library',(req,res)=>{if(!sameOrigin(req,true))return res.sendStatus(403);try{const data=read(),current=session(req,data)??(authDisabled()?{uid:'guest',expires:0}:undefined);if(!current||req.body?.accountUid!==current.uid)return res.sendStatus(401);data.accounts[current.uid]??={collections:{},revision:0,batches:[],access:'approved',profile:guestProfile};const {batch,changes}=req.body||{};if(typeof batch!=='string'||batch.length>100||!Array.isArray(changes)||changes.length>50000)return res.sendStatus(400);for(const op of changes)if(!allowed.has(op.collection)||typeof op.id!=='string'||op.id.length>512||['__proto__','constructor','prototype'].includes(op.id)||(op.value!==null&&(typeof op.value!=='object'||Array.isArray(op.value))))return res.sendStatus(400);const account=data.accounts[current.uid];if(!changes.length&&req.body.revision===account.revision)return res.json({unchanged:true,revision:account.revision});if(!account.batches.includes(batch)){for(const op of changes){const collection=account.collections[op.collection]??={};if(op.value===null){delete collection[op.id];continue;}let value=op.value;const remote=collection[op.id];if(op.collection==='playlists'&&op.base&&!remote)continue;if(op.collection==='playlists'&&remote&&op.base)value=mergePlaylistEdit(remote,op.base,op.value);collection[op.id]=value;}account.revision++;account.batches.push(batch);account.batches=account.batches.slice(-1000);write(data);}res.json({collections:account.collections,revision:account.revision});}catch{res.status(500).json({error:'Your library could not be synced. Changes stay saved on this device.'});}});
 
 // Social data is separate from Google identity and defaults to private.
 function social(a:any){return a.social||{name:a.profile?.displayName||'Listener',picture:a.profile?.photoURL||'',recapPublic:false,historyPublic:false,publicPlaylists:[],following:[]};}
@@ -232,7 +416,7 @@ router.get('/listening-feed', (_req, res) => {
 
 router.all('/listening-feed/:owner/:post', (req,res) => {
   if (req.method !== 'GET' && req.method !== 'POST') return res.sendStatus(405);
-  if (req.method === 'POST' && !sameOrigin(req)) return res.sendStatus(403);
+  if (req.method === 'POST' && !sameOrigin(req, true)) return res.sendStatus(403);
   try {
     const data = read(), viewer: string = res.locals.account.uid;
     const {owner, post} = req.params;
@@ -289,8 +473,8 @@ if(typeof req.query.playlist==='string'){
  return res.json({name:v.name,playlists:[playlistDetails(p)]});
 }
 const history=Object.values(c.history||{}) as any[];const playlists=Object.values(c.playlists||{}).filter((p:any)=>!p.savedFrom&&(own||v.publicPlaylists.includes(p.id))).map(playlistDetails);const counts=new Map<string,{title:string,artist:string,count:number}>();for(const h of history){const t=h.track||c.tracks?.[h.trackId];if(t){const k=t.id||h.trackId,old=counts.get(k);counts.set(k,{title:t.title,artist:t.artist,count:(old?.count||0)+1});}}res.json({...publicUser(req.params.id,a,d),isFollowing:social(d.accounts[me.uid]).following.includes(req.params.id),playlists,recap:(own||v.recapPublic)?[...counts.values()].sort((x,y)=>y.count-x.count).slice(0,10):null,history:(own||v.historyPublic)?history.sort((x,y)=>y.playedAt-x.playedAt).slice(0,200).map(h=>({playedAt:h.playedAt,track:h.track||c.tracks?.[h.trackId]})):null,...(own?{settings:v}: {})});}catch{res.sendStatus(500);}});
-router.post('/profile',(req,res)=>{if(!sameOrigin(req))return res.sendStatus(403);try{const d=read(),me=session(req,d);if(!me)return res.sendStatus(401);const a=d.accounts[me.uid],old=social(a),b=req.body;if(typeof b.name!=='string'||!b.name.trim()||b.name.length>80||typeof b.picture!=='string'||b.picture.length>1500000||!(b.picture===''||/^https:\/\//.test(b.picture)||/^data:image\/(png|jpeg|webp);base64,/.test(b.picture))||typeof b.recapPublic!=='boolean'||typeof b.historyPublic!=='boolean'||!Array.isArray(b.publicPlaylists)||b.publicPlaylists.some((x:any)=>typeof x!=='string'||!Object.hasOwn(a.collections?.playlists||{},x)||a.collections.playlists[x].savedFrom))return res.sendStatus(400);a.social={...old,name:b.name.trim(),picture:b.picture,recapPublic:b.recapPublic,historyPublic:b.historyPublic,publicPlaylists:[...new Set(b.publicPlaylists)]};write(d);res.json({ok:true});}catch{res.sendStatus(500);}});
-router.post('/follow/:id',(req,res)=>{if(!sameOrigin(req))return res.sendStatus(403);try{const d=read(),me=session(req,d),id=req.params.id;if(!me)return res.sendStatus(401);if(id===me.uid||accessOf(d.accounts[id])!=='approved'||typeof req.body?.follow!=='boolean')return res.sendStatus(400);const a=d.accounts[me.uid],v=social(a);a.social={...v,following:req.body.follow?[...new Set([...v.following,id])]:v.following.filter((x:string)=>x!==id)};write(d);res.json({ok:true});}catch{res.sendStatus(500);}});
+router.post('/profile',(req,res)=>{if(!sameOrigin(req,true))return res.sendStatus(403);try{const d=read(),me=session(req,d);if(!me)return res.sendStatus(401);const a=d.accounts[me.uid],old=social(a),b=req.body;if(typeof b.name!=='string'||!b.name.trim()||b.name.length>80||typeof b.picture!=='string'||b.picture.length>1500000||!(b.picture===''||/^https:\/\//.test(b.picture)||/^data:image\/(png|jpeg|webp);base64,/.test(b.picture))||typeof b.recapPublic!=='boolean'||typeof b.historyPublic!=='boolean'||!Array.isArray(b.publicPlaylists)||b.publicPlaylists.some((x:any)=>typeof x!=='string'||!Object.hasOwn(a.collections?.playlists||{},x)||a.collections.playlists[x].savedFrom))return res.sendStatus(400);a.social={...old,name:b.name.trim(),picture:b.picture,recapPublic:b.recapPublic,historyPublic:b.historyPublic,publicPlaylists:[...new Set(b.publicPlaylists)]};write(d);res.json({ok:true});}catch{res.sendStatus(500);}});
+router.post('/follow/:id',(req,res)=>{if(!sameOrigin(req,true))return res.sendStatus(403);try{const d=read(),me=session(req,d),id=req.params.id;if(!me)return res.sendStatus(401);if(id===me.uid||accessOf(d.accounts[id])!=='approved'||typeof req.body?.follow!=='boolean')return res.sendStatus(400);const a=d.accounts[me.uid],v=social(a);a.social={...v,following:req.body.follow?[...new Set([...v.following,id])]:v.following.filter((x:string)=>x!==id)};write(d);res.json({ok:true});}catch{res.sendStatus(500);}});
 router.get('/connections/:id',(req,res)=>{try{const d=read(),me=session(req,d);if(!me)return res.sendStatus(401);const a=d.accounts[req.params.id];if(!a||accessOf(a)!=='approved')return res.sendStatus(404);const following=social(a).following;res.json({following:following.filter((id:string)=>accessOf(d.accounts[id])==='approved').map((id:string)=>publicUser(id,d.accounts[id],d)),followers:Object.entries(d.accounts).filter(([,v]:any)=>accessOf(v)==='approved'&&social(v).following.includes(req.params.id)).map(([id,v]:any)=>publicUser(id,v,d))});}catch{res.sendStatus(500);}});
 
 router.get('/listening/:id',(req,res)=>{try{const d=read(),me=session(req,d);if(!me)return res.sendStatus(401);const a=d.accounts[req.params.id];if(!a||accessOf(a)!=='approved')return res.sendStatus(404);const v=social(a),own=me.uid===req.params.id,c=a.collections||{};const history=(Object.values(c.history||{}) as any[]).map((h:any,i:number)=>({id:h.id||String(i),trackId:h.trackId,playedAt:h.playedAt,track:h.track||c.tracks?.[h.trackId]})).sort((x,y)=>y.playedAt-x.playedAt);const days=new Map<string,any>();if(own||v.recapPublic)for(const h of history){const day=Math.floor(h.playedAt/86400000)*86400000,key=day+':'+h.trackId,old=days.get(key);days.set(key,{day,trackId:h.trackId,track:h.track,count:(old?.count||0)+1});}res.json({name:v.name,recap:own||v.recapPublic?[...days.values()]:null,history:own||v.historyPublic?history:null});}catch{res.sendStatus(500);}});
