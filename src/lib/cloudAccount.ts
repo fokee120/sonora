@@ -3,6 +3,7 @@ import {useSyncExternalStore} from 'react';
 import {dbService,getDB,setLibraryWriteOwner} from './db.js';
 import {mergePlaylistEdit} from './playlistSync.js';
 import {LOCAL_ONLY} from './localOnly.js';
+import {hasServerConfig,markServerSyncSuccess,noteServerProfile,noteServerSyncError,disconnectServer,subscribeServerSync} from './serverSync.js';
 type Collections=Record<string,Record<string,any>>;
 type Profile={uid:string;email?:string;displayName?:string;photoURL?:string};
 type AccountAccess='pending'|'approved'|'blocked';
@@ -66,6 +67,49 @@ export const accountSnapshot=()=>state;
 export const hasAccountAccess=()=>state.ready&&!!state.profile&&(state.offlineUntil||0)>Date.now();
 const equal=(a:any,b:any)=>JSON.stringify(a)===JSON.stringify(b);
 export function libraryDiff(base:Collections,next:Collections){const changes:LibraryChange[]=[];for(const collection of [...stores,'preferences'] as const){const old=base[collection]||{},current=next[collection]||{};for(const id of new Set([...Object.keys(old),...Object.keys(current)]))if(!equal(old[id],current[id]))changes.push({collection,id,value:current[id]??null,base:old[id]??null});}return changes;}
+const newer=(a:any,b:any,field:string)=>(Number(b?.[field])||0)>(Number(a?.[field])||0)?b:a;
+function mergePlaylistUnion(server:any,local:any){
+ const serverSnap=server.savedFrom?.snapshotAt,localSnap=local.savedFrom?.snapshotAt;
+ if(serverSnap!==undefined||localSnap!==undefined){
+  // Followed playlist: membership/title come from the owner's newest snapshot.
+  return (localSnap??0)>(serverSnap??0)?local:server;
+ }
+ const base=newer(server,local,'updatedAt');
+ const trackIds=[...new Set([...(server.trackIds||[]),...(local.trackIds||[])])];
+ return {...server,...local,...base,trackIds,updatedAt:Math.max(Number(server.updatedAt)||0,Number(local.updatedAt)||0)};
+}
+/**
+ * First-connect merge: union of the server library and whatever is on this
+ * device (guest or another account), so connecting never loses local music.
+ * Playlists union their tracks (newer record wins title/artwork; followed
+ * playlists take the newest owner snapshot), history/favorites keep the
+ * newest record per id, track/album/artist metadata merges local-over-server,
+ * preferences come from the server when it has any. Deletions made while
+ * disconnected therefore reappear on reconnect — no-loss beats propagation.
+ */
+export function unionMergeCollections(server:Collections,local:Collections):Collections{
+ const merged:Collections={};
+ for(const collection of stores){
+  const rows:Record<string,any>={...(server[collection]||{})};
+  for(const [id,value] of Object.entries(local[collection]||{})){
+   const remote=rows[id];
+   if(!remote){rows[id]=value;continue;}
+   if(equal(remote,value))continue;
+   if(collection==='playlists')rows[id]=mergePlaylistUnion(remote,value);
+   else if(collection==='history')rows[id]=newer(remote,value,'playedAt');
+   else if(collection==='favorites')rows[id]=newer(remote,value,'addedAt');
+   else rows[id]={...remote,...Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined))};
+  }
+  merged[collection]=rows;
+ }
+ const listening=server.preferences?.listening||local.preferences?.listening;
+ // Normalize: consumers spread these arrays, a partial record must not crash Home.
+ merged.preferences=listening?{listening:{discovery:'balanced',...listening,
+  favouriteGenres:Array.isArray(listening.favouriteGenres)?listening.favouriteGenres:[],
+  favouriteArtists:Array.isArray(listening.favouriteArtists)?listening.favouriteArtists:[],
+  vibes:Array.isArray(listening.vibes)?listening.vibes:[]}}:{};
+ return merged;
+}
 function fromRows(rows:any[][],preferences:any):Collections{const result:Collections={};stores.forEach((name,i)=>{result[name]=Object.fromEntries(rows[i].map(value=>[name==='favorites'?value.trackId:value.id,value]));});result.preferences=preferences?{listening:preferences}:{};return result;}
 async function readSnapshot(uid: string): Promise<{ collections: Collections; baseline: Collections; revision: number } | null> {
  const db = await getDB();
@@ -146,7 +190,7 @@ async function applyRemote(remote: Collections, captured: Collections, uid: stri
  }
  return true;
 }
-export function syncCloudLibrary():Promise<void>{if(LOCAL_ONLY)return Promise.resolve(); // local-only: library never leaves the device
+export function syncCloudLibrary():Promise<void>{if(LOCAL_ONLY&&!hasServerConfig())return Promise.resolve(); // local-only without a connected PC server: library never leaves the device
 if(runningTask)return runningTask.then(()=>syncCloudLibrary());if(switching)return Promise.resolve();runningTask=performCloudSync().finally(()=>{runningTask=null;});return runningTask;}
 export async function beginCloudSignIn(){switching=true;sessionVersion++;if(runningTask)await runningTask;}
 export function finishCloudSignIn(){switching=false;}
@@ -157,6 +201,7 @@ function recheckAccountOwner(uid: string) {
 }
 async function performCloudSync() {
  if (!state.profile || !state.authenticated || !getConnectionState().isOnline) return;
+ if (LOCAL_ONLY && state.profile.uid==='guest') return; // guest never syncs, even mid-connect
  running = true;
  const uid = state.profile.uid;
  emit({ status: 'Syncing your library…' });
@@ -186,6 +231,7 @@ async function performCloudSync() {
    }
   }
   emit({ status: 'Library up to date' });
+  if (LOCAL_ONLY) markServerSyncSuccess();
  } catch (error) {
   emit({ status: error instanceof Error ? error.message : 'Sync couldn’t finish.' });
  } finally { applying = false; running = false; }
@@ -249,7 +295,111 @@ export async function acceptCloudSession(profile:Profile,expiresAt:number,access
  if(access!==undefined&&access!=='approved')throw Error('Invalid account access status');
  await adoptCloudAccount(profile,expiresAt);
 }
+/**
+ * Local-only first connect (or account change): pull the server library,
+ * union-merge it with the on-device library, keep download records exactly
+ * as they are, set baseline=server snapshot, then let the normal diff sync
+ * push the merged extras up. Never uses switchLocalAccount, which would
+ * clear stores/downloads.
+ */
+async function adoptMergedAccount(profile:Profile,expiresAt:number){
+ switching=true;
+ const transitionId=beginAccountTransition();
+ try{
+  if(runningTask)await runningTask;
+  const response=await fetch('/api/account/library',{
+   method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({accountUid:profile.uid,revision:-1,batch:'pull:'+crypto.randomUUID(),changes:[]}),
+   signal:AbortSignal.timeout(20000),
+  });
+  if(!response.ok)throw Error('Couldn’t download your library from the server ('+response.status+').');
+  const data=await response.json();
+  const serverCollections:Collections=data.collections||{};
+  if(!Number.isSafeInteger(data.revision)||data.revision<0||typeof serverCollections!=='object'||Array.isArray(serverCollections)){
+   throw Error('The server sent an unreadable library. Nothing on this device was changed.');
+  }
+  const db=await getDB();
+  const tx=db.transaction([...stores,'downloads','settings'],'readwrite');
+  const settings=tx.objectStore('settings');
+  const [values,prefs,downloads,ownerRecord,stashed]=await Promise.all([
+   Promise.all(stores.map(name=>tx.objectStore(name).getAll())),
+   settings.get('sonora:account:preferences'),
+   tx.objectStore('downloads').getAll(),
+   settings.get('cloud:owner'),
+   settings.get('cloud:local:'+profile.uid),
+  ]);
+  const localCollections=fromRows(values,prefs?.value);
+  // A stash for this account only exists if an earlier switch (e.g. guest
+  // boot after web-view storage purge) parked its library; union it back.
+  const stashedCollections:Collections=stashed?.value?.collections||{};
+  const merged=unionMergeCollections(serverCollections,unionMergeCollections(stashedCollections,localCollections));
+  const previousOwner: string|null=ownerRecord?.value??null;
+  if(previousOwner!==profile.uid){
+   await settings.put({key:'cloud:local:'+(previousOwner??'guest'),value:{collections:localCollections,downloads},updatedAt:Date.now()});
+  }
+  for(const name of stores){
+   const store=tx.objectStore(name);
+   await store.clear();
+   for(const value of Object.values(merged[name]||{}))await store.put(value);
+  }
+  // Downloads stay on-device and untouched; only restore records an earlier
+  // account switch stashed for this account (files never left the device).
+  const downloadStore=tx.objectStore('downloads');
+  const known=new Set(downloads.map((d:any)=>d.trackId));
+  for(const value of stashed?.value?.downloads||[]){
+   if(value?.trackId&&!known.has(value.trackId))await downloadStore.put(value);
+  }
+  const listening=merged.preferences?.listening;
+  if(listening)await settings.put({key:'sonora:account:preferences',value:listening,updatedAt:Date.now()});
+  else await settings.delete('sonora:account:preferences');
+  await settings.put({key:'cloud:baseline:'+profile.uid,value:serverCollections,updatedAt:Date.now()});
+  await settings.put({key:'cloud:revision:'+profile.uid,value:data.revision,updatedAt:Date.now()});
+  await settings.put({key:'cloud:owner',value:profile.uid,updatedAt:Date.now()});
+  await settings.put({key:'cloud:profile',value:profile,updatedAt:Date.now()});
+  await settings.put({key:'cloud:verified-until',value:expiresAt,updatedAt:Date.now()});
+  await tx.done;
+  setLibraryWriteOwner(profile.uid);
+  emit({profile,access:'approved',busy:false,ready:true,authenticated:true,offlineUntil:expiresAt,sessionUnavailable:false,status:'Syncing your library…'});
+  noteServerProfile(profile);
+ }catch(error){
+  const message=error instanceof Error?error.message:'Couldn’t connect to your server library.';
+  emit({ready:true,busy:false,authenticated:false,sessionUnavailable:true,status:message});
+  noteServerSyncError(message);
+  return;
+ }finally{switching=false;finishAccountTransition(transitionId);}
+ await syncCloudLibrary();
+ window.dispatchEvent(new Event('sonora:cloud-library-changed'));
+ window.dispatchEvent(new Event('sonora:history-changed'));
+ window.dispatchEvent(new Event('sonora:preferences-changed'));
+}
+/** Disconnect: back to guest, keeping the merged library and downloads. */
+async function revertToGuest(){
+ const expiresAt=Date.now()+365*24*3600*1000;
+ const db=await getDB();
+ const tx=db.transaction('settings','readwrite');
+ await tx.store.put({key:'cloud:owner',value:'guest',updatedAt:Date.now()});
+ await tx.store.put({key:'cloud:profile',value:{uid:'guest',displayName:'Guest'},updatedAt:Date.now()});
+ await tx.store.put({key:'cloud:verified-until',value:expiresAt,updatedAt:Date.now()});
+ await tx.done;
+ setLibraryWriteOwner('guest');
+ emit({profile:{uid:'guest',displayName:'Guest'},access:'approved',busy:false,ready:true,authenticated:true,offlineUntil:expiresAt,sessionUnavailable:false,status:''});
+ window.dispatchEvent(new Event('sonora:cloud-library-changed'));
+}
 async function adoptCloudAccount(profile:Profile,expiresAt:number){
+ if(LOCAL_ONLY){
+  // Connected PC server: merge on owner change, plain re-adopt when the
+  // on-device library already belongs to this account.
+  const owner=await dbService.getSetting<string|null>('cloud:owner',null).catch(()=>null);
+  if(owner!==profile.uid)return adoptMergedAccount(profile,expiresAt);
+  setLibraryWriteOwner(profile.uid);
+  await dbService.setSetting('cloud:profile',profile).catch(()=>{});
+  await dbService.setSetting('cloud:verified-until',expiresAt).catch(()=>{});
+  emit({profile,access:'approved',busy:false,ready:true,authenticated:true,offlineUntil:expiresAt,sessionUnavailable:false});
+  noteServerProfile(profile);
+  await syncCloudLibrary();
+  window.dispatchEvent(new Event('sonora:cloud-library-changed'));
+  return;
+ }
  switching=true;
  const currentOwner = await dbService.getSetting<string|null>('cloud:owner', null).catch(() => null);
  // The stored owner is authoritative. A receiving tab has already cleared
@@ -267,7 +417,12 @@ async function adoptCloudAccount(profile:Profile,expiresAt:number){
  if(reload)location.reload();
 }
 export async function signOutCloud(){
- if(LOCAL_ONLY)return; // synthetic guest session, nothing to sign out of
+ if(LOCAL_ONLY){
+  // Disconnect only forgets the token locally; /api/account/logout would
+  // delete the session server-side (it may be the PC browser's session).
+  if(hasServerConfig()){disconnectServer();await revertToGuest();}
+  return;
+ }
  sessionVersion++;
  const restricted=state.access==='pending'||state.access==='blocked';
  let transitionId: string | null = null;
@@ -286,7 +441,7 @@ export async function signOutCloud(){
  }catch(e){switching=false;finishAccountTransition(transitionId);emit({busy:false,status:e instanceof Error?e.message:'Couldn’t sign out.'});}
 }
 export function refreshCloudSession():Promise<void>{
- if(LOCAL_ONLY){
+ if(LOCAL_ONLY&&!hasServerConfig()){
   // Synthetic approved guest session, same shape the server returns under
   // SONORA_DISABLE_AUTH. Everything downstream (SignInGate, PlayerEngine,
   // owner-guarded writes with owner 'guest') works untouched.
@@ -342,7 +497,8 @@ export function refreshCloudSession():Promise<void>{
    if(!isCurrent())return;
    const config={clientId:data.clientId||'',nonce:data.nonce||'',sessionUnavailable:false};
    if(data.profile===null){
-    emit({...config,profile:null,access:undefined,ready:true,authenticated:false,offlineUntil:0,status:''});
+    if(LOCAL_ONLY)noteServerSyncError('That token is no longer accepted. Connect again with a fresh token in Settings — your library stays on this device.');
+    emit({...config,profile:LOCAL_ONLY?state.profile:null,access:undefined,ready:true,authenticated:false,offlineUntil:LOCAL_ONLY?state.offlineUntil:0,status:LOCAL_ONLY?'Server token expired. Your library is saved on this device.':''});
     await dbService.setSetting('cloud:verified-until',0);
     return;
    }
@@ -362,7 +518,18 @@ export function initializeCloudAccount(){
  if(started)return;
  started=true;
  void refreshCloudSession();
- if(LOCAL_ONLY)return; // no sync timers/listeners without a server
+ if(LOCAL_ONLY){
+  // Connect/disconnect (Settings card, or Preferences hydration after a
+  // web-view storage purge) drives adoption / guest revert.
+  let configured=hasServerConfig();
+  subscribeServerSync(()=>{
+   const next=hasServerConfig();
+   if(next===configured)return;
+   configured=next;
+   if(next)void Promise.resolve(sessionRefresh).then(()=>refreshCloudSession());
+   else if(state.profile?.uid!=='guest')void revertToGuest();
+  });
+ }
  let timer:ReturnType<typeof setTimeout>|undefined;
  const local=()=>{
   if(applying)return;

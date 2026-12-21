@@ -1,5 +1,6 @@
 import type { ThemeStyle } from './appearance.js';
 import { LOCAL_ONLY } from './localOnly.js';
+import { serverFeaturesEnabled } from './serverSync.js';
 
 export type StudioViewport = 'all' | 'phone' | 'desktop';
 export type StudioState = 'normal' | 'hover' | 'focus-visible' | 'active';
@@ -168,9 +169,10 @@ export function getPublishedStudioTheme(base: ThemeStyle) {
 
 export async function fetchPublishedStudio(method: 'GET' | 'PUT' | 'DELETE' = 'GET',
   value?: { theme?: StudioTheme; base?: ThemeStyle; revision: string | null }): Promise<PublishedStudio> {
-  if (LOCAL_ONLY) {
-    // Theme Studio is a server authoring tool; published themes already
-    // cache in localStorage. Read the cache only, never fetch.
+  if (LOCAL_ONLY && !serverFeaturesEnabled()) {
+    // No PC server connected: published themes already cache in
+    // localStorage. Read the cache only, never fetch. When connected the
+    // fetch below is rerouted to the PC server by the server-sync shim.
     let themes: StudioTheme[] = [];
     try { themes = readPublishedStudioThemes(JSON.parse(localStorage.getItem(publishedStudioKey) || 'null')); } catch { /* no cache */ }
     return { themes, revision: null, canPublish: false, canUseCodex: false };

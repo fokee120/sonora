@@ -24,6 +24,7 @@ import { getStudioButtonAction } from './lib/themeStudio.js';
 import { usePlayer } from './hooks/usePlayer.js';
 import { SpotifyNav, SpotifyOfflineStatus, SpotifyShell } from './components/spotify/SpotifyShell.js';
 import { LOCAL_ONLY } from './lib/localOnly.js';
+import { useServerFeatures } from './lib/serverSync.js';
 
 function MainAppContent() {
   const { route, isCreatePlaylistOpen, createPlaylistInitialTrackId, closeCreatePlaylist, openCreatePlaylist, navigate, libraryError, refreshLibrary, playlistPickerTrack, playlistPickerAliases, setPlaylistPickerTrack } = useApp();
@@ -39,6 +40,7 @@ function MainAppContent() {
     if (recapOpen && !isThemeStudioPreview) playerEngine.pause({hard:true});
   }, [recapOpen]);
   const player = usePlayer({progress:false,subscribeQueue:false});
+  const serverFeatures = useServerFeatures();
   useEffect(() => {
     const activate = (event:MouseEvent) => {
       if (isThemeStudioPreview && document.documentElement.dataset.studioInteraction !== 'interact') return;
@@ -70,12 +72,12 @@ function MainAppContent() {
     return () => window.removeEventListener('keydown', shortcut);
   }, [navigate]);
   return <SpotifyShell enabled={spotify}><div className="app-shell flex flex-col overflow-hidden text-white antialiased relative" data-chat-tab={chatOpen || undefined} data-listening-hub={recapOpen || undefined} onPointerDownCapture={event => { if (event.pointerType === 'touch' && (event.target as HTMLElement).closest('button:not(:disabled)')) { try { navigator.vibrate?.(8); } catch {} } }}>
-    {!LOCAL_ONLY && <ServerAccessNotice />}
+    {serverFeatures && <ServerAccessNotice />}
 
     <div className="flex flex-1 min-h-0 overflow-hidden">
       {!recapOpen && <Sidebar />}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">
-        {!recapOpen && <header className="desktop-header"><span>{style === 'gotham' ? new Date().toLocaleDateString(undefined,{weekday:'long', month:'short',day:'numeric'}) : 'Your listening space'}</span><div>{spotify && <SpotifyOfflineStatus/>}{!LOCAL_ONLY && <ListenTogetherButton labelled/>}<button className="header-search" onClick={() => navigate({ type: 'search' })}><Search size={16} />Find something good <kbd>/</kbd></button><button className="action-button" onClick={() => openCreatePlaylist()}><Plus size={16} />New playlist</button></div></header>}
+        {!recapOpen && <header className="desktop-header"><span>{style === 'gotham' ? new Date().toLocaleDateString(undefined,{weekday:'long', month:'short',day:'numeric'}) : 'Your listening space'}</span><div>{spotify && <SpotifyOfflineStatus/>}{serverFeatures && <ListenTogetherButton labelled/>}<button className="header-search" onClick={() => navigate({ type: 'search' })}><Search size={16} />Find something good <kbd>/</kbd></button><button className="action-button" onClick={() => openCreatePlaylist()}><Plus size={16} />New playlist</button></div></header>}
         {libraryError && <div className="library-error" role="alert">Your library couldn’t load. <button onClick={() => void refreshLibrary()}>Try again</button></div>}
         <PageStage />
       </div>
@@ -91,7 +93,7 @@ function MainAppContent() {
       </div>
     </div>
     }
-    {!LOCAL_ONLY && <ListenTogetherPanel />}
+    {serverFeatures && <ListenTogetherPanel />}
     <ToastHost />
     <WeeklyRecapNotice/>
     {playlistPickerTrack && <AddToPlaylistSheet track={playlistPickerTrack} aliases={playlistPickerAliases} isOpen onClose={() => setPlaylistPickerTrack(null)} />}

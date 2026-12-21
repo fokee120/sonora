@@ -2,6 +2,7 @@ import { GothamScene } from '../components/common/Gotham.js';
 import { audioCache } from '../lib/offline/AudioCache.js';
 import {ytmSongToTrack, searchYoutubeVideos} from '../lib/ytmusic/youtubeMusic.js';
 import {LOCAL_ONLY} from '../lib/localOnly.js';
+import {useServerFeatures} from '../lib/serverSync.js';
 import {useCloudAccount} from '../lib/cloudAccount.js';
 import {SocialProfile} from '../components/settings/SocialProfile.js';
 import type { Track } from '../types/index.js';
@@ -41,6 +42,7 @@ export const SearchView: React.FC = () => {
   const [mixed, setMixed] = useState<{ term: string; artists: CatalogArtist[]; albums: CatalogAlbum[] }>();
   const completedMixedSearch = useRef<{ key: string; artists?: number; albums?: number }>();
   const account = useCloudAccount();
+  const serverFeatures = useServerFeatures();
   const viewer = account.profile?.uid;
   const [recentResults, setRecentResults] = useState<{ viewer: string; items: Record<string, Track> }>();
   const recentTracks = recentResults?.viewer === viewer ? recentResults?.items ?? {} : {};
@@ -239,7 +241,7 @@ export const SearchView: React.FC = () => {
       <button aria-pressed={!saved && !peopleMode && !youtube} onClick={() => { setYoutube(false); setSaved(false); setPeopleMode(false); }}>YT Music</button>
       <button aria-pressed={youtube && !saved && !peopleMode} onClick={() => { setYoutube(true); setSaved(false); setPeopleMode(false); setKind('songs'); setError(''); }}>YouTube</button>
       <button aria-pressed={saved && !peopleMode} onClick={() => { setSaved(true); setYoutube(false); setPeopleMode(false); }}>Saved songs</button>
-      {!LOCAL_ONLY && <button aria-pressed={peopleMode} onClick={() => { setPeopleMode(true); setYoutube(false); setPersonId(''); }}>People</button>}
+      {serverFeatures && <button aria-pressed={peopleMode} onClick={() => { setPeopleMode(true); setYoutube(false); setPersonId(''); }}>People</button>}
     </div>
   );
   const categoryTabs = (
@@ -289,7 +291,7 @@ export const SearchView: React.FC = () => {
         })}
       </div>
     </section>}
-    {peopleMode ? <section className="section-stack">{!account.authenticated?<div className="empty-state"><h2>Find your people</h2><p>Sign in with Google in Settings to search profiles.</p><button className="action-button" onClick={()=>navigate({type:'settings'})}>Open settings</button></div>:personId?<><button className="text-button" onClick={()=>setPersonId('')}>← Search results</button><SocialProfile initialProfileId={personId}/></>:<>{peopleLoading&&<p role="status">Searching profiles…</p>}{peopleError&&<p role="alert">{peopleError}</p>}{!peopleLoading&&!peopleError&&!query.trim()&&<p>Search for someone by their profile name.</p>}{!peopleLoading&&!peopleError&&!!query.trim()&&!people.length&&<p>No profiles found.</p>}<div className="social-list">{people.map(p=><button className="social-person" key={p.id} onClick={()=>{rememberResult();navigate({type:'profile',id:p.id});}}><ProfilePhoto profileId={p.id} picture={p.picture} initials="♪"/><strong>{p.name}</strong></button>)}</div></>}</section> : <>
+    {peopleMode ? <section className="section-stack">{!account.authenticated?<div className="empty-state"><h2>Find your people</h2><p>Connect your PC server in Settings to search profiles.</p><button className="action-button" onClick={()=>navigate({type:'settings'})}>Open settings</button></div>:personId?<><button className="text-button" onClick={()=>setPersonId('')}>← Search results</button><SocialProfile initialProfileId={personId}/></>:<>{peopleLoading&&<p role="status">Searching profiles…</p>}{peopleError&&<p role="alert">{peopleError}</p>}{!peopleLoading&&!peopleError&&!query.trim()&&<p>Search for someone by their profile name.</p>}{!peopleLoading&&!peopleError&&!!query.trim()&&!people.length&&<p>No profiles found.</p>}<div className="social-list">{people.map(p=><button className="social-person" key={p.id} onClick={()=>{rememberResult();navigate({type:'profile',id:p.id});}}><ProfilePhoto profileId={p.id} picture={p.picture} initials="♪"/><strong>{p.name}</strong></button>)}</div></>}</section> : <>
     {!isOnline && <p className="inline-message"><WifiOff size={17} />You’re offline. Search your saved songs here.</p>}
     {error && <div role="alert" className="error-card"><strong>Couldn’t reach the music.</strong><p>{error}</p><button className="action-button" onClick={() => setRetry(n => n + 1)}>Try again</button></div>}
     {loading && <div className="search-loading" role="status"><span><Loader2 size={17} className="animate-spin" />Searching…</span><div className="skeleton-rows" aria-hidden="true"><i /><i /><i /><i /></div></div>}

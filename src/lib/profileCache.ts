@@ -4,7 +4,7 @@ type Entry = { value?: unknown; until: number; pending?: Promise<unknown> };
 const entries = new Map<string, Entry>();
 const key = (viewer: string, resource: string) => JSON.stringify([viewer, resource]);
 let currentViewer: string | undefined;
-const viewer = () => hasAccountAccess() ? accountSnapshot().profile?.uid : undefined;
+const viewer = () => { const uid = hasAccountAccess() ? accountSnapshot().profile?.uid : undefined; return uid === 'guest' ? undefined : uid; };
 window.addEventListener('sonora:account-access', () => {
   const next = viewer();
   if (currentViewer !== next) entries.clear();

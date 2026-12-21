@@ -18,11 +18,12 @@ import { ProfilePhoto } from '../components/common/ProfilePhoto.js';
 import { PlaylistCover } from '../components/common/PlaylistCover.js';
 import { RecommendationsSection } from '../components/home/RecommendationsSection.js';
 import type { Track } from '../types/index.js';
-import { LOCAL_ONLY } from '../lib/localOnly.js';
+import { useServerFeatures } from '../lib/serverSync.js';
 
 export const HomeView: React.FC = () => {
   const { recentHistory, displayTracks, displayPlaylists, favorites, navigate, isLoadingLibrary, isOnline, isDownloaded } = useApp();
   const account=useCloudAccount();
+  const serverFeatures=useServerFeatures();
   const [avatar,setAvatar]=useState<{uid:string;picture?:string}>();
   useEffect(()=>{
     const uid=account.profile?.uid;
@@ -43,7 +44,7 @@ export const HomeView: React.FC = () => {
   const issue = appearance.style === 'comics' ? comicHero(appearance.comicHeroId) : null;
   return <div id="home-view" className="page-stack">
     <header className="home-header page-heading"><div>{noir ? <GothamMark/> : <p className="eyebrow">SONORA</p>}<h1>{noir ? 'Gotham Nights' : hour < 12 ? 'Good morning.' : hour < 18 ? 'Good afternoon.' : 'Good evening.'}</h1></div>
-      <div className="home-header-actions">{!LOCAL_ONLY && <ListenTogetherButton mobileOnly/>}<ListeningHubButton/><button className="player-icon settings-shortcut" title="Settings" aria-label="Settings" onClick={() => navigate({ type: 'settings' })}><Settings size={22} /></button>{!LOCAL_ONLY&&account.authenticated&&<button className="home-profile-bubble" aria-label="Your profile" onClick={()=>navigate({type:'profile'})}><ProfilePhoto profileId={account.profile?.uid ?? ''} picture={avatar?.uid === account.profile?.uid ? avatar?.picture : undefined} initials={account.profile?.displayName?.slice(0,1)||'♪'}/></button>}</div>
+      <div className="home-header-actions">{serverFeatures && <ListenTogetherButton mobileOnly/>}<ListeningHubButton/><button className="player-icon settings-shortcut" title="Settings" aria-label="Settings" onClick={() => navigate({ type: 'settings' })}><Settings size={22} /></button>{serverFeatures&&account.authenticated&&account.profile?.uid!=='guest'&&<button className="home-profile-bubble" aria-label="Your profile" onClick={()=>navigate({type:'profile'})}><ProfilePhoto profileId={account.profile?.uid ?? ''} picture={avatar?.uid === account.profile?.uid ? avatar?.picture : undefined} initials={account.profile?.displayName?.slice(0,1)||'♪'}/></button>}</div>
     </header>
     <OfflineIndicator />
     {noir ? <section className="noir-feature" aria-label="Start listening">

@@ -3,7 +3,6 @@ import { getDB } from './db.js';
 import { profilePlaylistResource } from './profileCache.js';
 import { isServerOnline, subscribeConnection } from './serverConnection.js';
 import type { FollowedPlaylistSource, Playlist, Track } from '../types/index.js';
-import { LOCAL_ONLY } from './localOnly.js';
 
 export type PublishedPlaylist = { id: string; title: string; description?: string; artworkUrl?: string; tracks: Track[] };
 export type PublishedPlaylistResult = { name: string; playlists: PublishedPlaylist[] };
@@ -74,7 +73,7 @@ export function refreshFollowedPlaylist(playlist: Playlist) {
   const account = accountSnapshot();
   const viewer = account.profile?.uid;
   const source = playlist.savedFrom;
-  if (!viewer || !account.authenticated || !source || !isServerOnline()) return;
+  if (!viewer || viewer==='guest' || !account.authenticated || !source || !isServerOnline()) return;
   const key = viewer + ':' + playlist.id;
   const existing = pending.get(key);
   if (existing) return existing;
@@ -102,7 +101,8 @@ export function refreshFollowedPlaylist(playlist: Playlist) {
 }
 
 export function watchFollowedPlaylists() {
-  if (LOCAL_ONLY) return () => {}; // local snapshots stay playable; no remote refresh
+  // Disconnected local-only: refresh() no-ops (guest is not a real account
+  // owner for followed snapshots) and local snapshots stay playable.
   let running = false;
   let active = true;
   const refresh = async () => {

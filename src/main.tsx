@@ -12,6 +12,7 @@ import './components/spotify/spotify.css';
 import { initializeCloudAccount } from './lib/cloudAccount.js';
 import { prepareOfflineApp } from './lib/offline/appShell.js';
 import { LOCAL_ONLY } from './lib/localOnly.js';
+import { installServerSyncFetchShim } from './lib/serverSync.js';
 import { initializeNativeShell } from './lib/nativeShell.js';
 
 import { initializeAppearance, isThemeStudioPreview } from './lib/appearance.js';
@@ -36,6 +37,9 @@ async function start() {
     createRoot(app).render(<ThemeStudio />);
     return;
   }
+  // Local-only: reroute account/social fetches to the connected PC server
+  // (playback/downloads never leave the device). No-op in the web build.
+  try { installServerSyncFetchShim(); } catch (error) { console.warn('Server sync shim failed:', error); }
   try { initializeNativeShell(); } catch (error) { console.warn('Native shell init failed:', error); }
   try { initializeCloudAccount(); } catch (error) { console.warn('Account init failed:', error); }
   void initializeAppearance();

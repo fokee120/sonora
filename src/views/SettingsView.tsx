@@ -20,6 +20,7 @@ import type { SettingsSection, ViewRoute } from '../types/index.js';
 import { DownloadsView } from './DownloadsView.js';
 import { LOCAL_ONLY } from '../lib/localOnly.js';
 import { LibraryBackupCard } from '../components/settings/LibraryBackupCard.js';
+import { ServerConnectCard } from '../components/settings/ServerConnectCard.js';
 
 const sections = [
   { id: 'general', title: 'General', Icon: Settings },
@@ -76,7 +77,7 @@ function GeneralSettings({ active }: { active: boolean }) {
   }
 
   return <>
-    {!LOCAL_ONLY && <AccountCard />}
+    {LOCAL_ONLY ? <ServerConnectCard /> : <AccountCard />}
     <button type="button" className="settings-menu-row settings-standalone-row" onClick={() => navigate({ type: 'settings', section: 'downloads' })}>
       <Download size={20} aria-hidden="true" /><span>Downloads</span><ChevronRight size={17} aria-hidden="true" />
     </button>
