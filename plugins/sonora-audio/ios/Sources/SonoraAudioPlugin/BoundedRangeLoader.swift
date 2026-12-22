@@ -35,8 +35,10 @@ import Foundation
 /// Threading: resource-loader callbacks and URLSession delegate
 /// callbacks are both serialized on one private queue; all mutable
 /// state lives there. `httpErrorStatus` / `didRespondWithData` are the
-/// only cross-thread reads and go through `queue.sync` (call them from
-/// the main queue only — never from the loader queue).
+/// only cross-thread reads and go through a lock — never `queue.sync`,
+/// which deadlocks if a caller ever runs on the loader queue itself
+/// (e.g. an item-failure KVO delivered synchronously from
+/// `finishLoading`).
 final class BoundedRangeLoader: NSObject, AVAssetResourceLoaderDelegate,
                                 URLSessionDataDelegate {
     static let scheme = "sonora-stream"
@@ -49,17 +51,36 @@ final class BoundedRangeLoader: NSObject, AVAssetResourceLoaderDelegate,
     private var totalLength: Int64?
 
     private let queue = DispatchQueue(label: "sonora.bounded-range-loader")
-    private var session: URLSession!
+    private var session: URLSession?
     private var pending: [ObjectIdentifier: PendingRequest] = [:]
     private var byTask: [Int: PendingRequest] = [:]
     private var invalidated = false
+    private let stateLock = NSLock()
     private var _httpErrorStatus: Int?
     private var _didRespondWithData = false
 
     /// Last upstream HTTP error status (403/410 = re-resolve), if any.
-    var httpErrorStatus: Int? { queue.sync { _httpErrorStatus } }
+    var httpErrorStatus: Int? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _httpErrorStatus
+    }
     /// True once any byte has been handed to AVPlayer.
-    var didRespondWithData: Bool { queue.sync { _didRespondWithData } }
+    var didRespondWithData: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _didRespondWithData
+    }
+    private func recordHttpErrorStatus(_ status: Int) {
+        stateLock.lock()
+        _httpErrorStatus = status
+        stateLock.unlock()
+    }
+    private func recordRespondedWithData() {
+        stateLock.lock()
+        _didRespondWithData = true
+        stateLock.unlock()
+    }
     /// Queue AVFoundation must call the resource-loader delegate on,
     /// so its callbacks serialize with the URLSession delegate's.
     var delegateQueue: DispatchQueue { queue }
@@ -67,7 +88,11 @@ final class BoundedRangeLoader: NSObject, AVAssetResourceLoaderDelegate,
     init(upstreamURL: URL, contentLength: Int64?, mimeType: String?) {
         self.upstreamURL = upstreamURL
         self.mimeType = mimeType
-        self.totalLength = (contentLength ?? 0) > 0 ? contentLength : nil
+        // Sanity-cap the seeded length: a bogus resolver value must not
+        // become a content-length AVPlayer trusts (or chunk math overflows).
+        self.totalLength = contentLength.flatMap {
+            $0 > 0 && $0 <= 2 * 1024 * 1024 * 1024 ? $0 : nil
+        }
         super.init()
         let configuration = URLSessionConfiguration.default
         configuration.waitsForConnectivity = true
@@ -100,15 +125,19 @@ final class BoundedRangeLoader: NSObject, AVAssetResourceLoaderDelegate,
             self.pending.removeAll()
             self.byTask.removeAll()
             for request in all {
+                // finishLoading exactly once per request: AVFoundation
+                // raises on a second call.
+                let alreadyFinished = request.finished
                 request.finished = true
                 request.task?.cancel()
-                if !request.loadingRequest.isCancelled {
+                if !alreadyFinished && !request.loadingRequest.isCancelled {
                     request.loadingRequest.finishLoading(
                         with: NSError(domain: NSURLErrorDomain,
                                       code: NSURLErrorCancelled))
                 }
             }
-            self.session.invalidateAndCancel()
+            self.session?.invalidateAndCancel()
+            self.session = nil
         }
     }
 
@@ -237,6 +266,11 @@ final class BoundedRangeLoader: NSObject, AVAssetResourceLoaderDelegate,
             finish(request, error: nil)
             return
         }
+        guard let session = session else {
+            finish(request, error: NSError(domain: NSURLErrorDomain,
+                                           code: NSURLErrorCancelled))
+            return
+        }
         request.chunkRange = range
         request.chunkBytesReceived = 0
         var urlRequest = URLRequest(url: upstreamURL)
@@ -337,7 +371,7 @@ final class BoundedRangeLoader: NSObject, AVAssetResourceLoaderDelegate,
             if totalLength != nil { fillContentInformation(request) }
             finish(request, error: nil)
         default:
-            _httpErrorStatus = http.statusCode
+            recordHttpErrorStatus(http.statusCode)
             completionHandler(.cancel)
             finish(request, error: httpError(http.statusCode))
         }
@@ -347,14 +381,20 @@ final class BoundedRangeLoader: NSObject, AVAssetResourceLoaderDelegate,
                     didReceive data: Data) {
         guard let request = byTask[dataTask.taskIdentifier],
               !request.finished,
-              let dataRequest = request.loadingRequest.dataRequest else { return }
+              !request.loadingRequest.isCancelled,
+              let dataRequest = request.loadingRequest.dataRequest else {
+            // Probe-only or cancelled request: stop the upstream task
+            // instead of streaming bytes nobody will consume.
+            dataTask.cancel()
+            return
+        }
         var chunk = data
         if let remaining = request.remaining, Int64(chunk.count) > remaining {
             chunk = chunk.prefix(Int(remaining))
         }
         guard !chunk.isEmpty else { return }
         dataRequest.respond(with: chunk)
-        _didRespondWithData = true
+        recordRespondedWithData()
         request.nextOffset += Int64(chunk.count)
         request.chunkBytesReceived += Int64(chunk.count)
         if let remaining = request.remaining {

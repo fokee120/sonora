@@ -3,7 +3,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { indexedAudioStart, parseAudioIndex, readAudioIndexPrefix } from './AudioSegments.js';
 import {
-  discardProgressiveAudio, readProgressiveAudio, resolveProgressiveAudio, type ProgressiveAudioSource,
+  cachedProgressivePrefix, discardProgressiveAudio, openAudioRange, readExactAudioRange,
+  readProgressiveAudio, resolveProgressiveAudio, type ProgressiveAudioSource,
 } from './ProgressiveAudio.js';
 import { pooledSource } from './YtDlpPool.js';
 
@@ -105,6 +106,42 @@ export function seekableMp3Metadata(source: ProgressiveAudioSource, frameLimit =
   return { frames, size, header };
 }
 
+// Whole sidx segments (~10s, ~160 KB at itag 140) shared across section
+// encodes. Fetches run on their own timeout, not the requesting encode's
+// signal, so one skipped song cannot abort a segment another section is
+// waiting on. Bounded LRU; a failed fetch is evicted for the next attempt.
+const MAX_CACHED_SEGMENTS = 48;
+const sourceSegments = new Map<string, Promise<Buffer>>();
+
+function sourceSegment(source: ProgressiveAudioSource, segment: { offset: number; size: number }) {
+  const key = source.url.href + '#seg' + segment.offset;
+  let entry = sourceSegments.get(key);
+  if (!entry) {
+    entry = (async () => {
+      const prefix = cachedProgressivePrefix(source)?.bytes;
+      if (prefix && prefix.length >= segment.offset + segment.size) {
+        return prefix.subarray(segment.offset, segment.offset + segment.size);
+      }
+      const part = await openAudioRange(
+        source.url, segment.offset, segment.offset + segment.size - 1,
+        AbortSignal.timeout(15_000), source.size,
+      );
+      return readExactAudioRange(part.body, part.length);
+    })();
+    sourceSegments.set(key, entry);
+    if (sourceSegments.size > MAX_CACHED_SEGMENTS) {
+      sourceSegments.delete(sourceSegments.keys().next().value!);
+    }
+    void entry.catch(() => {
+      if (sourceSegments.get(key) === entry) sourceSegments.delete(key);
+    });
+  } else {
+    sourceSegments.delete(key);
+    sourceSegments.set(key, entry);
+  }
+  return entry;
+}
+
 /** Encode an independently readable run of fixed-size MP3 frames. */
 export async function encodeMp3Section(source: ProgressiveAudioSource, frame: number, count: number, signal: AbortSignal) {
   // Keep audible context on both edges before discarding the warm-up and delay frames.
@@ -121,7 +158,28 @@ export async function encodeMp3Section(source: ProgressiveAudioSource, frame: nu
   const trim = startSample - (offset && begin && index ? Math.round(begin.time * MP3_SAMPLE_RATE / index.scale) : 0);
   const controller = new AbortController();
   const active = AbortSignal.any([signal, controller.signal]);
+  // Sections overlap by design (warm-up frames, 10s source segments), so
+  // fetching each section's input range from scratch re-downloaded every
+  // segment about twice through googlevideo's paced ranges. Fetch whole
+  // sidx segments once, cache them, and start the needed fetches in
+  // parallel; later sections reuse the bytes.
+  const needed = index?.initialization
+    ? index.segments.filter(segment => segment.offset <= lastByte && segment.offset + segment.size - 1 >= offset)
+    : [];
   async function* input() {
+    if (needed.length && index?.initialization) {
+      yield index.initialization;
+      const fetches = needed.map(segment => sourceSegment(source, segment));
+      for (let i = 0; i < needed.length; i++) {
+        const bytes = await fetches[i];
+        active.throwIfAborted();
+        const segment = needed[i];
+        const from = Math.max(0, offset - segment.offset);
+        const to = Math.min(segment.size, lastByte - segment.offset + 1);
+        if (to > from) yield bytes.subarray(from, to);
+      }
+      return;
+    }
     if (offset && index?.initialization) yield index.initialization;
     yield* readProgressiveAudio(source, active, offset, lastByte);
   }

@@ -182,7 +182,17 @@ async function applyRemote(remote: Collections, captured: Collections, uid: stri
  await tx.done;
  for (const { collection, value, base } of changes) {
   if (collection === 'playlists' && value) {
-   window.dispatchEvent(new CustomEvent('sonora:playlist-saved', { detail: { playlist: value, previous: base ?? undefined } }));
+   // Only membership / keep-downloaded changes can require offline work.
+   // Metadata-only diffs (e.g. sanitize self-heal on first sync after an
+   // update) must not fan out into a schedulePlaylist/download storm at
+   // cold launch — that native download burst is implicated in the
+   // connected launch crash.
+   const membershipChanged = !base
+    || value.keepDownloaded !== base.keepDownloaded
+    || JSON.stringify(value.trackIds ?? []) !== JSON.stringify(base.trackIds ?? []);
+   if (membershipChanged) {
+    window.dispatchEvent(new CustomEvent('sonora:playlist-saved', { detail: { playlist: value, previous: base ?? undefined } }));
+   }
   }
  }
  if (changes.length) {

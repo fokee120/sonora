@@ -185,8 +185,12 @@ final class DownloadManager: NSObject {
         if alreadyRunning {
             throw SonoraAudioError.downloadAlreadyRunning(id)
         }
+        // Upper bound too: a bogus JS contentLength must not preallocate
+        // a giant temp file or chunk table. Oversize falls back to the
+        // legacy single-task path.
         if let contentLength = contentLength,
-           contentLength >= DownloadManager.segmentMinBytes {
+           contentLength >= DownloadManager.segmentMinBytes,
+           contentLength <= 1024 * 1024 * 1024 {
             try startSegmented(id: id, url: url, destination: destination,
                                headers: headers, totalBytes: contentLength)
             return

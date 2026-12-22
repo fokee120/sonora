@@ -230,6 +230,32 @@ class AudioCache {
         }
         if (added) this.scheduleAdmission();
     }
+    private hintedAt = new Map<string, number>();
+    private hintSpends: number[] = [];
+
+    /**
+     * Touch-down on a track row (web/PWA): fire the prefix warm directly,
+     * bypassing the admission queue, so resolve + section-0 encode overlap
+     * the tap instead of starting after it. Rationed like the IPA play
+     * hints; the server-side cache is the point, the receipt is ignored.
+     */
+    hintTrack(track: Track) {
+        if (LOCAL_ONLY || !this.limit || !isServerOnline()) return;
+        if (!isYoutubeTrack(track) || track.id === this.current || this.usablePrefix(track.id)) return;
+        const videoId = youtubeVideoId(track);
+        if (!/^[\w-]{11}$/.test(videoId)) return;
+        const now = Date.now();
+        const last = this.hintedAt.get(track.id);
+        if (last && now - last < 10 * 60_000) return;
+        this.hintSpends = this.hintSpends.filter(at => at > now - 60_000);
+        if (this.hintSpends.length >= 6) return;
+        this.hintSpends.push(now);
+        this.hintedAt.set(track.id, now);
+        void fetch('/api/ytmusic/prefix/' + videoId + '?seconds=5', {
+            cache: 'no-store', priority: 'low', signal: AbortSignal.timeout(25_000),
+        }).then(response => response.body?.cancel()).catch(() => {});
+    }
+
     enqueueSearch(tracks: Track[], signal: AbortSignal) {
         if (!this.limit || signal.aborted) return;
         // Warm the top few results: the tap usually lands on one of them,
