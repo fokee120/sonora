@@ -24,8 +24,13 @@ export function CachedImage({ cacheId, src, className, fallback = null }: Props)
     let active = true;
 
     const load = async () => {
+      // Inline data: covers (synced profile/playlist images) already carry
+      // their bytes; never fetch/cache them. Fetching one through
+      // CapacitorHttp aborted the app (plain URLResponse vs Capacitor's
+      // forced HTTPURLResponse cast) on every connected cold start.
+      if (inline) return;
       const local = await readArtwork(cacheId, src).catch(() => null);
-      if (!active || inline && local) return;
+      if (!active) return;
       const blob = local ?? (src && online
         ? await cacheArtwork({ id: cacheId, artworkUrl: src }, true).catch(() => null)
         : null);
