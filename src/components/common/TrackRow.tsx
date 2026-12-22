@@ -341,7 +341,7 @@ const TrackRowContent: React.FC<TrackRowProps> = ({
       onKeyDown={e => { if (!unavailable && e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); activateTrack(); } }}
       id={`track-row-${track.id}`}
       onClick={handlePlayClick}
-      onPointerDown={() => { if (!unavailable) { hintResolveTrack(track); audioCache.hintTrack(track); } }}
+      onPointerDown={event => { if (!unavailable && event.isPrimary && event.button === 0) { hintResolveTrack(track); audioCache.hintTrack(track); } }}
       className={`track-row group relative flex items-center gap-3 px-4 py-3 transition cursor-pointer select-none ${
         isCurrent
           ? 'bg-white/[0.07] text-white shadow-xs'

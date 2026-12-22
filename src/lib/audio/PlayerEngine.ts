@@ -1376,6 +1376,12 @@ export class PlayerEngine {
   private prepareNextNative(requestedTrack?: Track): void {
     if (this.previewSession || !isNativePlayerAvailable()) return;
     if (!requestedTrack && !this.state.currentTrack) return;
+    // Never preload at cold launch: restore/notifyQueue fires before any
+    // user play, and opening a loader-backed AVPlayerItem in the inactive
+    // slot during connected cold start is implicated in the v1.1.3 launch
+    // crash. Preload only once audio is actually flowing (the `playing`
+    // handler re-calls this); queue edits while paused preload on play.
+    if (!this.state.isPlaying) return;
     // Never compete with the starting track's own resolve/open: the
     // `playing` handler calls back in once audio is flowing.
     if (this.state.isLoading) return;
