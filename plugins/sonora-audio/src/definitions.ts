@@ -37,6 +37,19 @@ export interface AudioSource {
   artworkPath?: string;
   /** Known duration in seconds (hint until AVPlayer reports the real one). */
   duration?: number;
+  /**
+   * Exact total size in bytes of the remote stream, when known (the
+   * resolver's contentLength for googlevideo itag 140). Lets the native
+   * bounded-range resource loader answer AVPlayer's content-information
+   * request immediately instead of learning the length from the first
+   * upstream response. Omit for local files / unknown-length streams.
+   */
+  contentLength?: number;
+  /**
+   * Container MIME type of the remote stream (e.g. `audio/mp4`), used as
+   * the resource loader's content type. Defaults to `audio/mp4`.
+   */
+  mimeType?: string;
 }
 
 export interface LoadOptions extends AudioSource {
@@ -62,6 +75,16 @@ export interface ConfigureOptions {
   crossfadeSeconds?: number;
   /** `timeUpdate` throttle in ms, clamped 250–5000. Default 500. */
   timeUpdateIntervalMs?: number;
+  /**
+   * Serve remote streams through the bounded-range resource loader:
+   * AVPlayer's open-ended range requests are answered by fetching
+   * googlevideo in bounded chunks, which it serves at full speed
+   * instead of pacing open-ended requests to ~2x realtime. Default
+   * true. Set false to hand AVPlayer the raw URL (escape hatch). A
+   * loader failure before the item is ready automatically retries once
+   * with the raw URL, so this never makes a playable track unplayable.
+   */
+  boundedRangeStreaming?: boolean;
 }
 
 export interface EqSettings {
@@ -261,7 +284,9 @@ export interface SonoraAudioPlugin {
   load(options: LoadOptions): Promise<PlayerState>;
   /**
    * Prepare the inactive player with the next source (buffering + EQ tap)
-   * so a later `crossfadeTo` with the same source starts instantly.
+   * so advancing to it starts instantly: a later `load` or `crossfadeTo`
+   * with the same url/id promotes the prepared item instead of opening
+   * the stream cold. Re-preloading the same source is a no-op.
    */
   preloadNext(options: AudioSource): Promise<void>;
   /**

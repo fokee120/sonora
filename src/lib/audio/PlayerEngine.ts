@@ -11,9 +11,9 @@ import { Track, PlayerState, RepeatMode, QueueItem, QueueSource } from '../../ty
 import { offlineAudioRangeURL } from '../offline/offlineAudioRange.js';
 import { offlineManager } from '../offline/OfflineManager.js';
 import { dbService, getDB } from '../db.js';
-import { resolveTrackStreamUrl, youtubeNativeStreamUrl, youtubeStreamUrl } from './audioSource.js';
+import { resolveTrackStream, youtubeNativeStreamUrl, youtubeStreamUrl } from './audioSource.js';
 import { LOCAL_ONLY } from '../localOnly.js';
-import { createAudioElement, isNativePlayerAvailable, setNativeRemoteCommandHandler, SonoraAudio } from '../nativePlayer.js';
+import { createAudioElement, isNativePlayerAvailable, primeNativeSource, setNativeRemoteCommandHandler, SonoraAudio } from '../nativePlayer.js';
 import { isYoutubeTrack, youtubeVideoId } from '../ytmusic/youtubeMusic.js';
 import { logPerf, perfNow } from '../perf.js';
 import { cacheArtwork, highQualityArtwork, readArtwork } from '../artwork.js';
@@ -21,7 +21,7 @@ import { reportMediaControls, observeRemoteResume } from './mediaControlsDiagnos
 import { assertAudioDuration, validateAudioBlob } from '../offline/audioCompleteness.js';
 import { PlaybackEqualizer } from './equalizer.js';
 import { RecapListening, readListeningCheckpoint, type ListeningCheckpoint } from './recapListening.js';
-import { reorderQueueForShuffleToggle, selectNextQueueItem } from './playbackQueue.js';
+import { nextPreloadTrack, reorderQueueForShuffleToggle, selectNextQueueItem } from './playbackQueue.js';
 import { beginPlaybackPriority, releasePlaybackPriority } from './playbackPriority.js';
 
 type StateListener = (state: PlayerState) => void;
@@ -440,6 +440,11 @@ export class PlayerEngine {
   private previousBuffered: { id: string; duration: number; url: string; source: 'local' | 'cloud' } | null = null;
   private preparedNext: { id: string; duration: number; url: string; source: 'local' | 'cloud' } | null = null;
   private preparingNext: { id: string; duration: number; controller: AbortController; promise: Promise<void> } | null = null;
+  /** Local-only native preload bookkeeping: track id handed to
+   * SonoraAudio.preloadNext (or being resolved for it), so repeated
+   * prepareNextStream calls don't re-resolve/re-preload the same next
+   * track. `failedAt` allows a retry a minute after a failed resolve. */
+  private nativePreload: { trackId: string; failedAt: number } | null = null;
 
   private fadeSeconds = crossfadeSeconds();
   private fadeCandidate: CrossfadeCandidate | null = null;
@@ -1357,11 +1362,64 @@ export class PlayerEngine {
     }
   }
 
+  /**
+   * Local-only next-track preload: resolve the upcoming track's stream
+   * and hand it to the native plugin's inactive AVPlayer slot, which
+   * buffers it while the current track plays. Advancing then promotes
+   * the prepared item (native load() matches url/id) instead of opening
+   * the stream cold. Called from the same places the web path prepares
+   * its blob: track start (`playing`), every queue change
+   * (notifyQueue — covers shuffle/reorder/manual queue edits) and
+   * repeat-mode changes, so the preloaded track tracks the queue.
+   * Best-effort: any failure just means the advance resolves cold.
+   */
+  private prepareNextNative(requestedTrack?: Track): void {
+    if (this.previewSession || !isNativePlayerAvailable()) return;
+    if (!requestedTrack && !this.state.currentTrack) return;
+    // Never compete with the starting track's own resolve/open: the
+    // `playing` handler calls back in once audio is flowing.
+    if (this.state.isLoading) return;
+    const next = requestedTrack
+      ?? nextPreloadTrack(this.queue, this.currentQueueIndex, this.state.repeatMode,
+        this.state.shuffle, track => this.canPlayOffline(track));
+    // Downloaded tracks open from disk instantly; podcasts stream from
+    // their publisher URL with no resolve to hide. Only YouTube tracks
+    // pay the resolve + googlevideo open this preload exists to hide.
+    if (!next || !isYoutubeTrack(next) || offlineManager.isTrackDownloaded(next.id)) {
+      this.nativePreload = null;
+      return;
+    }
+    if (this.nativePreload?.trackId === next.id
+      && (!this.nativePreload.failedAt || Date.now() - this.nativePreload.failedAt < 60_000)) {
+      return; // already preloaded/preparing, or failed moments ago
+    }
+    const job = { trackId: next.id, failedAt: 0 };
+    this.nativePreload = job;
+    void (async () => {
+      try {
+        const resolved = await resolveTrackStream(next);
+        if (!resolved || this.nativePreload !== job) return; // superseded
+        await SonoraAudio.preloadNext({
+          url: resolved.url,
+          id: next.id,
+          title: next.title,
+          artist: next.artist,
+          album: next.album,
+          duration: next.duration || resolved.durationSeconds || undefined,
+          contentLength: resolved.contentLength || undefined,
+          mimeType: resolved.mimeType,
+        });
+      } catch {
+        if (this.nativePreload === job) job.failedAt = Date.now();
+      }
+    })();
+  }
+
   /** Buffer one upcoming stream while audio keeps the iOS PWA active.
    * A complete validated MP3 avoids opening a fresh live recorder/decoder at EOF.
    * Memory only: never marked downloaded or saved to the user's offline library. */
   private prepareNextStream(requestedTrack?: Track): void {
-    if (LOCAL_ONLY) return; // native preloadNext replaces blob prebuffering (Stage 3)
+    if (LOCAL_ONLY) { this.prepareNextNative(requestedTrack); return; }
     if (this.previewSession) return;
     if (!requestedTrack && !this.state.currentTrack) return;
     const next = requestedTrack ?? (this.state.repeatMode === 'one' ? undefined : this.selectNext()?.item.track);
@@ -1839,13 +1897,27 @@ export class PlayerEngine {
         if (LOCAL_ONLY) {
           // Resolve the googlevideo m4a on-device, then hand the URL to
           // the native plugin (or WKWebView <audio> until it lands).
+          // Usually a resolver-cache hit: play hints and next-track
+          // preload resolve ahead of the tap. Prime the native source
+          // meta (id/contentLength/mimeType) so the plugin's
+          // bounded-range loader and preload promotion can match it.
           this.sourceOffset = 0;
           this.nativeSeekOnMetadata = this.pendingSeek ?? offset;
           this.pendingSeek = null;
-          const streamUrl = await resolveTrackStreamUrl(track, controller.signal);
+          const resolved = await resolveTrackStream(track, controller.signal);
           controller.signal.throwIfAborted();
+          if (!resolved) throw new Error('Could not resolve audio stream');
+          primeNativeSource(resolved.url, {
+            id: track.id,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            duration: track.duration || resolved.durationSeconds || undefined,
+            contentLength: resolved.contentLength || undefined,
+            mimeType: resolved.mimeType,
+          });
           this.sourceAssigned = true;
-          this.audio.src = streamUrl;
+          this.audio.src = resolved.url;
         } else if (this.nativeOnlineStream) {
           this.sourceAssigned = true;
           this.sourceOffset = 0;

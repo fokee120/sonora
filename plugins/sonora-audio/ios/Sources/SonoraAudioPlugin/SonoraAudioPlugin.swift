@@ -68,7 +68,8 @@ public class SonoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         player.configure(
             crossfadeEnabled: call.getBool("crossfadeEnabled"),
             crossfadeSeconds: call.getDouble("crossfadeSeconds"),
-            timeUpdateIntervalMs: call.getDouble("timeUpdateIntervalMs")) {
+            timeUpdateIntervalMs: call.getDouble("timeUpdateIntervalMs"),
+            boundedRangeStreaming: call.getBool("boundedRangeStreaming")) {
             call.resolve()
         }
     }

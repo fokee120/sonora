@@ -31,6 +31,32 @@ export type { RemoteCommandEvent };
 /** Back-compat alias for the plugin's remote-command event. */
 export type NativeRemoteCommand = RemoteCommandEvent;
 
+/**
+ * Metadata for the next native load, keyed by stream URL. PlayerEngine
+ * assigns `audio.src = url` like a media element, which has no channel
+ * for the track id / contentLength / mimeType the plugin wants; it
+ * primes them here first and `beginLoad` consumes them. Entries are
+ * single-use and capped so a skipped prime cannot leak.
+ */
+export interface NativeSourceMeta {
+  id?: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  duration?: number;
+  contentLength?: number;
+  mimeType?: string;
+}
+
+const primedSourceMeta = new Map<string, NativeSourceMeta>();
+
+export function primeNativeSource(url: string, meta: NativeSourceMeta): void {
+  primedSourceMeta.set(url, meta);
+  while (primedSourceMeta.size > 8) {
+    primedSourceMeta.delete(primedSourceMeta.keys().next().value!);
+  }
+}
+
 /** True only in the local-only native app with the Stage 3 plugin linked. */
 export function isNativePlayerAvailable(): boolean {
   return LOCAL_ONLY && Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('SonoraAudio');
@@ -168,10 +194,12 @@ export class NativeAudioFacade extends EventTarget {
     // Sandbox files arrive as capacitor:// file URLs or plain paths;
     // hand the plugin a path for those, a URL for remote streams.
     const isFile = url.startsWith('capacitor://') || url.startsWith('file://') || url.startsWith('/');
+    const meta = primedSourceMeta.get(url);
+    primedSourceMeta.delete(url);
     try {
       const state = await SonoraAudio.load(isFile
         ? { path: url.replace(/^capacitor:\/\/localhost\/_capacitor_file_/, '').replace(/^file:\/\//, ''), autoplay: false }
-        : { url, autoplay: false });
+        : { url, autoplay: false, ...meta });
       if (generation !== this.loadGeneration) return;
       this.applyTime(state.currentTime, state.duration, state.buffered);
       this.networkState = 1;

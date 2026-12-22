@@ -2,6 +2,7 @@ import { GothamScene } from '../components/common/Gotham.js';
 import { audioCache } from '../lib/offline/AudioCache.js';
 import {ytmSongToTrack, searchYoutubeVideos} from '../lib/ytmusic/youtubeMusic.js';
 import {LOCAL_ONLY} from '../lib/localOnly.js';
+import {hintResolveTracks} from '../lib/playHints.js';
 import {useServerFeatures} from '../lib/serverSync.js';
 import {useCloudAccount} from '../lib/cloudAccount.js';
 import {SocialProfile} from '../components/settings/SocialProfile.js';
@@ -151,6 +152,7 @@ export const SearchView: React.FC = () => {
         if (tracks && !controller.signal.aborted) {
           setMusicResultQuery(query.trim());
           audioCache.enqueueSearch(tracks, controller.signal);
+          hintResolveTracks(tracks); // local-only: warm top results' stream URLs
         }
       }).catch(reason => {
         if (!controller.signal.aborted) setError(reason.message || 'Search failed. Try again.');
@@ -188,7 +190,7 @@ export const SearchView: React.FC = () => {
     if(podcastSearch||!youtube||peopleMode||saved||!isOnline||route.type!=='search')return;
     const controller=new AbortController();setVideos([]);setError('');setVideoLoading(!!query.trim());
     if(!query.trim())return;
-    const timer=setTimeout(()=>{searchYoutubeVideos(query.trim(),controller.signal).then(tracks=>{if(controller.signal.aborted)return;setVideos(tracks);if(!LOCAL_ONLY)audioCache.enqueueSearch(tracks,controller.signal);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setVideoLoading(false);});},350);
+    const timer=setTimeout(()=>{searchYoutubeVideos(query.trim(),controller.signal).then(tracks=>{if(controller.signal.aborted)return;setVideos(tracks);if(!LOCAL_ONLY)audioCache.enqueueSearch(tracks,controller.signal);else hintResolveTracks(tracks);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setVideoLoading(false);});},350);
     return()=>{clearTimeout(timer);controller.abort();};
   },[podcastSearch,youtube,peopleMode,saved,isOnline,route.type,query,retry]);
   useEffect(() => {

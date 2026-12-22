@@ -12,6 +12,11 @@ struct TrackSource {
     var artworkUrl: String?
     var artworkPath: String?
     var durationHint: Double?
+    /// Exact remote stream size when JS knows it (resolver
+    /// contentLength); feeds the bounded-range loader's content info.
+    var contentLength: Int64? = nil
+    /// Remote stream container type (e.g. audio/mp4) for the loader.
+    var mimeType: String? = nil
 
     var isFile: Bool { url.isFileURL }
 }
@@ -74,7 +79,11 @@ enum PathResolver {
             album: options["album"] as? String,
             artworkUrl: options["artworkUrl"] as? String,
             artworkPath: options["artworkPath"] as? String,
-            durationHint: doubleValue(options["duration"]))
+            durationHint: doubleValue(options["duration"]),
+            contentLength: (options["contentLength"] as? NSNumber)
+                .map { $0.int64Value }
+                .flatMap { $0 > 0 ? $0 : nil },
+            mimeType: options["mimeType"] as? String)
     }
 
     static func doubleValue(_ value: Any?) -> Double? {

@@ -263,6 +263,15 @@ export function invalidateResolvedStream(videoId: string): void {
 }
 
 /**
+ * Synchronous cache peek for play hints: the resolved stream if one is
+ * cached and unexpired, else null. Never triggers a resolve.
+ */
+export function peekResolvedStream(videoId: string): ResolvedStream | null {
+  const cached = cache.get(videoId);
+  return cached && cached.expiresAt > Date.now() ? cached : null;
+}
+
+/**
  * 403/410 policy: the cached URL is dead (IP-bound / expired). Invalidate
  * and re-resolve once; the caller resumes playback at its saved position.
  * Returns the fresh stream, or throws if re-resolution also fails.

@@ -47,8 +47,17 @@ final class NativePlayer {
     private var crossfadeEnabled = false
     private var crossfadeSeconds: Double = 5
     private var timeUpdateIntervalMs: Double = 500
+    /// Bounded-range resource loader for remote streams (see
+    /// BoundedRangeLoader). Default on; configure can disable it.
+    private var boundedRangeStreaming = true
     private var periodicObserver: Any?
     private var periodicObserverPlayer: AVPlayer?
+
+    // Per-slot bounded-range loaders (retained here: AVAssetResourceLoader
+    // holds its delegate weakly) and loader-fallback bookkeeping.
+    private var loaders: [BoundedRangeLoader?] = [nil, nil]
+    private var slotBecameReady: [Bool] = [false, false]
+    private var slotLoaderFallbackTried: [Bool] = [false, false]
 
     // Crossfade ramp state.
     private var crossfadeTimer: DispatchSourceTimer?
@@ -63,7 +72,15 @@ final class NativePlayer {
 
     init() {
         for player in players {
-            player.automaticallyWaitsToMinimizeStalling = true
+            // Start as soon as the first data is decodable instead of
+            // waiting until AVPlayer is confident it won't stall. With
+            // googlevideo's open-ended pacing that confidence wait was
+            // most of the tap-to-audio delay; the bounded-range loader
+            // refills far faster than realtime, so early start does not
+            // trade into stalls. On a genuinely slow link the worst
+            // case is a brief buffer pause after an instant start,
+            // which beats a silent multi-second wait before any audio.
+            player.automaticallyWaitsToMinimizeStalling = false
             player.allowsExternalPlayback = false
         }
         wireSystemHandlers()
@@ -77,7 +94,9 @@ final class NativePlayer {
     // MARK: - Configuration
 
     func configure(crossfadeEnabled: Bool?, crossfadeSeconds: Double?,
-                   timeUpdateIntervalMs: Double?, completion: @escaping () -> Void) {
+                   timeUpdateIntervalMs: Double?,
+                   boundedRangeStreaming: Bool? = nil,
+                   completion: @escaping () -> Void) {
         onMain {
             if let crossfadeEnabled = crossfadeEnabled {
                 self.crossfadeEnabled = crossfadeEnabled
@@ -92,6 +111,9 @@ final class NativePlayer {
                     self.timeUpdateIntervalMs = clamped
                     self.attachPeriodicObserver()
                 }
+            }
+            if let boundedRangeStreaming = boundedRangeStreaming {
+                self.boundedRangeStreaming = boundedRangeStreaming
             }
             completion()
         }
@@ -111,6 +133,19 @@ final class NativePlayer {
 
     private func loadInternal(source: TrackSource, autoplay: Bool, startAt: Double?) {
         cancelCrossfadeInternal()
+        // Advance-to-preloaded fast path: JS preloads the next queue
+        // track into the inactive slot while the current one plays, and
+        // the resolver cache hands back the identical URL on advance.
+        // Promote the already-buffering item instead of clearing it and
+        // opening the stream cold. A failed preload (e.g. its URL 403'd
+        // while waiting) is not promoted; the cold path below retries.
+        if let preloaded = sources[inactiveSlot],
+           preloaded.url == source.url, preloaded.id == source.id,
+           let item = players[inactiveSlot].currentItem,
+           item.status != .failed {
+            promotePreloaded(source: source, autoplay: autoplay, startAt: startAt)
+            return
+        }
         clearSlot(inactiveSlot)
         fadeGains = activeSlot == 0 ? [1, 0] : [0, 1]
         endedFlag = false
@@ -121,12 +156,58 @@ final class NativePlayer {
         emitState()
     }
 
+    /// Swap the preloaded inactive slot to active without rebuilding
+    /// its item: buffered data, EQ tap and loader all carry over.
+    private func promotePreloaded(source: TrackSource, autoplay: Bool,
+                                  startAt: Double?) {
+        let fromSlot = activeSlot
+        let toSlot = inactiveSlot
+        players[fromSlot].pause()
+        clearSlot(fromSlot)
+        activeSlot = toSlot
+        sources[toSlot] = source // refresh metadata
+        endedFlag = false
+        errorFlag = false
+        wantsPlayback = autoplay
+        fadeGains[fromSlot] = 0
+        fadeGains[toSlot] = 1
+        applyVolumes()
+        pendingStartAt[toSlot] = startAt
+        pendingAutoplay[toSlot] = autoplay
+        attachPeriodicObserver()
+        if autoplay {
+            nowPlaying.installSystemHandlers()
+            nowPlaying.activateSession()
+        }
+        if let item = players[toSlot].currentItem, item.status == .readyToPlay {
+            slotBecameReady[toSlot] = true
+            applyPendingStart(slot: toSlot, item: item)
+        }
+        // Not ready yet: itemStatusChanged applies the pending start;
+        // a JS play() in the meantime is honoured by AVPlayer as soon
+        // as data arrives.
+        refreshNowPlaying()
+        emitState()
+        emitTimeUpdate()
+    }
+
     func preloadNext(source: TrackSource, completion: @escaping () -> Void) {
         onMain {
             if !self.isCrossfading {
-                self.fadeGains[self.inactiveSlot] = 0
-                self.setupSlot(self.inactiveSlot, source: source,
-                               autoplay: false, startAt: nil)
+                let slot = self.inactiveSlot
+                if let existing = self.sources[slot],
+                   existing.url == source.url, existing.id == source.id,
+                   let item = self.players[slot].currentItem,
+                   item.status != .failed {
+                    // Already prepared: keep the buffered item, refresh
+                    // metadata only. JS re-preloads on every queue
+                    // change; rebuilding would throw the buffer away.
+                    self.sources[slot] = source
+                } else {
+                    self.fadeGains[slot] = 0
+                    self.setupSlot(slot, source: source,
+                                   autoplay: false, startAt: nil)
+                }
             }
             completion()
         }
@@ -445,15 +526,39 @@ final class NativePlayer {
     // MARK: - Slot setup / observation
 
     private func setupSlot(_ slot: Int, source: TrackSource,
-                           autoplay: Bool, startAt: Double?) {
+                           autoplay: Bool, startAt: Double?,
+                           forcePlain: Bool = false) {
         clearSlotObservations(slot)
+        loaders[slot]?.invalidate()
+        loaders[slot] = nil
+        slotBecameReady[slot] = false
+        if !forcePlain { slotLoaderFallbackTried[slot] = false }
         sources[slot] = source
         pendingStartAt[slot] = startAt
         pendingAutoplay[slot] = autoplay
 
-        let asset = AVURLAsset(url: source.url)
+        // Remote streams go through the bounded-range loader so
+        // AVPlayer never makes the open-ended requests googlevideo
+        // paces to ~2x realtime. Local files and the fallback retry
+        // open the URL directly.
+        let asset: AVURLAsset
+        if boundedRangeStreaming, !forcePlain, !source.isFile,
+           let loader = makeLoader(for: source),
+           let assetURL = loader.assetURL() {
+            loaders[slot] = loader
+            asset = AVURLAsset(url: assetURL)
+            asset.resourceLoader.setDelegate(loader, queue: loader.delegateQueue)
+        } else {
+            asset = AVURLAsset(url: source.url)
+        }
         let item = AVPlayerItem(asset: asset)
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        // Forward-buffer target: stall insurance on flaky networks and
+        // preload depth for the inactive slot (~160 KB at 128 kbit/s).
+        // Start latency is governed by automaticallyWaitsToMinimizeStalling
+        // (off), not by this — audio starts on first decodable data and
+        // the bounded-range loader refills far faster than realtime.
+        item.preferredForwardBufferDuration = 10
         let player = players[slot]
         player.replaceCurrentItem(with: item)
         player.volume = Float(volume * fadeGains[slot])
@@ -478,6 +583,7 @@ final class NativePlayer {
             // so startAt is applied first; but if the item is already
             // ready (local file), status may not change again.
             if item.status == .readyToPlay {
+                slotBecameReady[slot] = true
                 applyPendingStart(slot: slot, item: item)
             }
         }
@@ -559,11 +665,26 @@ final class NativePlayer {
 
     private func clearSlot(_ slot: Int) {
         clearSlotObservations(slot)
+        loaders[slot]?.invalidate()
+        loaders[slot] = nil
+        slotBecameReady[slot] = false
+        slotLoaderFallbackTried[slot] = false
         players[slot].pause()
         players[slot].replaceCurrentItem(with: nil)
         sources[slot] = nil
         pendingStartAt[slot] = nil
         pendingAutoplay[slot] = false
+    }
+
+    /// Bounded-range loader for a remote source, or nil when the URL
+    /// is not http(s) (local files never use the loader).
+    private func makeLoader(for source: TrackSource) -> BoundedRangeLoader? {
+        guard BoundedRangeLoader.loaderURL(for: source.url) != nil else {
+            return nil
+        }
+        return BoundedRangeLoader(upstreamURL: source.url,
+                                  contentLength: source.contentLength,
+                                  mimeType: source.mimeType)
     }
 
     // MARK: - Item events
@@ -572,6 +693,7 @@ final class NativePlayer {
         guard players[slot].currentItem === item else { return }
         switch item.status {
         case .readyToPlay:
+            slotBecameReady[slot] = true
             if pendingAutoplay[slot] || pendingStartAt[slot] != nil {
                 applyPendingStart(slot: slot, item: item)
             } else if slot == activeSlot {
@@ -631,6 +753,28 @@ final class NativePlayer {
 
         let source = sources[slot]
         let position = slot == activeSlot ? currentTime() : 0
+
+        // Bounded-range loader safety net: if a loader-backed item
+        // fails before ever becoming ready, retry the same source once
+        // with the raw URL before surfacing an error. A loader bug then
+        // degrades to the old open-ended behaviour instead of breaking
+        // playback; a genuinely dead URL (403) fails the retry too and
+        // still reaches JS as needsReresolve, one round trip later.
+        if slot == activeSlot, !isCrossfading,
+           loaders[slot] != nil, !slotBecameReady[slot],
+           !slotLoaderFallbackTried[slot],
+           let source = source, !source.isFile {
+            slotLoaderFallbackTried[slot] = true
+            let autoplay = pendingAutoplay[slot] || wantsPlayback
+            let startAt = pendingStartAt[slot]
+                ?? (position > 0.5 ? position : nil)
+            wantsPlayback = autoplay
+            setupSlot(slot, source: source, autoplay: autoplay,
+                      startAt: startAt, forcePlain: true)
+            emitState()
+            return
+        }
+
         if isCrossfading && slot == crossfadeToSlot {
             // Incoming failed (classic expired-URL 403): keep the
             // outgoing track playing and let JS re-resolve + retry.
@@ -655,7 +799,9 @@ final class NativePlayer {
         }
         // The item error log carries the real HTTP status for network
         // failures — this is how a googlevideo 403/410 is detected.
-        if let status = httpStatus(from: item, error: nsError) {
+        // Loader-backed items report the upstream status directly.
+        if let status = loaders[slot]?.httpErrorStatus
+            ?? httpStatus(from: item, error: nsError) {
             payload["httpStatus"] = status
             payload["needsReresolve"] = status == 403 || status == 410
             emit("error", payload)

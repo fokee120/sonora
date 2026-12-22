@@ -1,4 +1,22 @@
-import type { QueueItem, Track } from '../../types/index.js';
+import type { QueueItem, RepeatMode, Track } from '../../types/index.js';
+
+/**
+ * Which track to preload into the native player's inactive slot while
+ * the current one plays. Repeat-one needs no preload (the same item
+ * seeks back to 0); otherwise it is exactly the item `next()` /
+ * track-ended would advance to, including the repeat-all wrap. Pure so
+ * the preload decision is unit-testable without the engine.
+ */
+export function nextPreloadTrack(
+  queue: QueueItem[],
+  cursor: number,
+  repeatMode: RepeatMode,
+  shuffle: boolean,
+  canPlay: (track: Track) => boolean,
+): Track | undefined {
+  if (repeatMode === 'one') return undefined;
+  return selectNextQueueItem(queue, cursor, repeatMode === 'all', shuffle, canPlay)?.item.track;
+}
 
 export function selectNextQueueItem(
   queue: QueueItem[],

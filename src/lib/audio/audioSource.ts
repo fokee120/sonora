@@ -73,6 +73,18 @@ export async function resolveTrackStreamUrl(track: Track, signal?: AbortSignal):
   return resolveStreamUrl(youtubeVideoId(track), { signal });
 }
 
+/**
+ * Full resolved stream (URL + contentLength + mimeType) for the native
+ * player: the bounded-range resource loader needs the exact byte length
+ * and container type up front. Local-only; null on web, where playback
+ * goes through the server stream route instead.
+ */
+export async function resolveTrackStream(track: Track, signal?: AbortSignal) {
+  if (!LOCAL_ONLY) return null;
+  const { resolveStream } = await import('../innertube/resolver.js');
+  return resolveStream(youtubeVideoId(track), { signal });
+}
+
 type DownloadProgress = { phase: 'preparing' | 'recording' | 'fetching' | 'finalizing' | 'waiting_transfer'; progress: number; recordedSeconds: number; sourceDuration: number; sourceBytesDownloaded?: number; sourceTotalBytes?: number };
 
 /**
