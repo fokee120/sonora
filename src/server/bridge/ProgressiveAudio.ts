@@ -190,54 +190,103 @@ export async function selectProgressiveAudio(
 }
 
 /**
- * Fast path: one InnerTube player request with an iOS client context returns
- * plain googlevideo audio URLs in a few hundred ms, versus ~2.5s+ for a
- * yt-dlp extraction. Any failure (login wall, SABR-only response, probe
- * rejection) falls back to the yt-dlp visionos extraction below.
+ * Fast path: one InnerTube player request returns plain googlevideo audio
+ * URLs in a few hundred ms, versus ~2.5s+ for a yt-dlp extraction.
+ *
+ * Client order matters. IOS-client URLs refuse range requests that reach
+ * past ~1 MiB (measured 2026-12-22: offsets below 1 MiB answer 206, at or
+ * past it they 403), so section fetches died mid-song and playback stalled
+ * through a discard + re-resolve cycle every ~64 seconds of audio.
+ * VISIONOS-client URLs serve bounded ranges at any offset, so they go
+ * first; IOS remains the fallback, then yt-dlp below.
  */
-async function extractAudioSourceFast(video: string, signal: AbortSignal): Promise<ProgressiveAudioSource> {
-  const response = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-    method: 'POST',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
-    headers: {
-      'Content-Type': 'application/json',
-      'User-Agent': 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)',
-      'X-YouTube-Client-Name': '5',
-      'X-YouTube-Client-Version': '20.10.4',
+const FAST_CLIENTS = [
+  {
+    name: 'VISIONOS', id: '101', version: '1.02',
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+    client: {
+      clientName: 'VISIONOS', clientVersion: '1.02', deviceMake: 'Apple', deviceModel: 'RealityDevice17,1',
+      osName: 'visionOS', osVersion: '26.5.23O471', hl: 'en', gl: 'US',
     },
-    body: JSON.stringify({
-      videoId: video,
-      context: {
-        client: {
-          clientName: 'IOS', clientVersion: '20.10.4', deviceMake: 'Apple', deviceModel: 'iPhone16,2',
-          osName: 'iPhone', osVersion: '18.3.2.22D82', hl: 'en', gl: 'US',
-        },
+  },
+  {
+    name: 'IOS', id: '5', version: '20.10.4',
+    userAgent: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)',
+    client: {
+      clientName: 'IOS', clientVersion: '20.10.4', deviceMake: 'Apple', deviceModel: 'iPhone16,2',
+      osName: 'iPhone', osVersion: '18_3_2.22D82', hl: 'en', gl: 'US',
+    },
+  },
+] as const;
+
+// Server-issued visitorData, reused across lookups: VISIONOS answers
+// LOGIN_REQUIRED to a cold request from some IPs, then accepts the retry
+// carrying the visitorData from that very response.
+let fastVisitorData: string | undefined;
+
+async function playerLookup(
+  profile: typeof FAST_CLIENTS[number], video: string, signal: AbortSignal,
+): Promise<ProgressiveAudioSource> {
+  for (let attempt = 0; ; attempt++) {
+    const visitorData = fastVisitorData;
+    const response = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': profile.userAgent,
+        'X-YouTube-Client-Name': profile.id,
+        'X-YouTube-Client-Version': profile.version,
+        Origin: 'https://www.youtube.com',
+        ...(visitorData ? { 'X-Goog-Visitor-Id': visitorData } : {}),
       },
-      contentCheckOk: true,
-      racyCheckOk: true,
-    }),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error('Fast audio lookup failed: HTTP ' + response.status);
+      body: JSON.stringify({
+        videoId: video,
+        context: { client: { ...profile.client, ...(visitorData ? { visitorData } : {}) } },
+        contentCheckOk: true,
+        racyCheckOk: true,
+        playbackContext: { contentPlaybackContext: { html5Preference: 'HTML5_PREF_WANTS' } },
+      }),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error('Fast audio lookup failed: HTTP ' + response.status);
+    }
+    const player = await response.json() as {
+      playabilityStatus?: { status?: string };
+      responseContext?: { visitorData?: string };
+      videoDetails?: { lengthSeconds?: string };
+      streamingData?: { adaptiveFormats?: Array<{
+        itag?: number; mimeType?: string; url?: string; averageBitrate?: number; bitrate?: number;
+      }> };
+    };
+    if (player.responseContext?.visitorData) fastVisitorData = player.responseContext.visitorData;
+    if (player.playabilityStatus?.status !== 'OK') {
+      // One retry with the visitorData this response just issued.
+      if (attempt === 0 && fastVisitorData && fastVisitorData !== visitorData) continue;
+      throw new Error('Fast audio lookup unavailable: ' + (player.playabilityStatus?.status || 'unknown'));
+    }
+    const duration = Number(player.videoDetails?.lengthSeconds);
+    const candidates = (player.streamingData?.adaptiveFormats ?? [])
+      .filter(format => format.url && format.mimeType?.startsWith('audio/mp4'))
+      .sort((a, b) => (b.averageBitrate || b.bitrate || 0) - (a.averageBitrate || a.bitrate || 0))
+      .map(format => ({ url: format.url!, duration, format: 'm4a' }));
+    if (!candidates.length) throw new Error('Fast audio lookup returned no audio formats');
+    return selectProgressiveAudio(candidates, signal);
   }
-  const player = await response.json() as {
-    playabilityStatus?: { status?: string };
-    videoDetails?: { lengthSeconds?: string };
-    streamingData?: { adaptiveFormats?: Array<{
-      itag?: number; mimeType?: string; url?: string; averageBitrate?: number; bitrate?: number;
-    }> };
-  };
-  if (player.playabilityStatus?.status !== 'OK') {
-    throw new Error('Fast audio lookup unavailable: ' + (player.playabilityStatus?.status || 'unknown'));
+}
+
+async function extractAudioSourceFast(video: string, signal: AbortSignal): Promise<ProgressiveAudioSource> {
+  let failure: unknown;
+  for (const profile of FAST_CLIENTS) {
+    try {
+      return await playerLookup(profile, video, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      failure = error;
+    }
   }
-  const duration = Number(player.videoDetails?.lengthSeconds);
-  const candidates = (player.streamingData?.adaptiveFormats ?? [])
-    .filter(format => format.url && format.mimeType?.startsWith('audio/mp4'))
-    .sort((a, b) => (b.averageBitrate || b.bitrate || 0) - (a.averageBitrate || a.bitrate || 0))
-    .map(format => ({ url: format.url!, duration, format: 'm4a' }));
-  if (!candidates.length) throw new Error('Fast audio lookup returned no audio formats');
-  return selectProgressiveAudio(candidates, signal);
+  throw failure ?? new Error('Fast audio lookup failed');
 }
 
 async function extractAudioSource(video: string, signal: AbortSignal): Promise<ProgressiveAudioSource> {

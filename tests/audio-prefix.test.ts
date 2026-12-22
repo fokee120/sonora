@@ -411,3 +411,35 @@ test('listening previews use two cached MP3 sections and advertise the shortened
     server.close();
   }
 });
+
+test('skipping a song aborts its abandoned section encodes instead of holding slots', async () => {
+  const app = express();
+  const source: ProgressiveAudioSource = {
+    format: 'm4a', size: 900_000, duration: 60, expires: Date.now() + 60_000,
+    url: new URL('https://rr.googlevideo.com/skip-fixture?itag=140&dur=60'),
+  };
+  const aborted: number[] = [];
+  app.get('/stream/:videoId/source', nativeAudioHandler(async () => source, async (_source, first, count, signal) => {
+    await new Promise<void>((_resolve, reject) => {
+      signal.addEventListener('abort', () => { aborted.push(first); reject(signal.reason); }, { once: true });
+    });
+    return Buffer.alloc(count * 384);
+  }));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/stream/abcdefghijk/source';
+  try {
+    const client = new AbortController();
+    const pending = fetch(url, { headers: { Range: 'bytes=0-' }, signal: client.signal }).catch(() => undefined);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    client.abort();
+    await pending;
+    // The awaited section 0 encode is abandoned with the request; it must
+    // not run on to its 12s timeout holding a transfer slot.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok(aborted.includes(0), 'section 0 encode aborted after client skip, got ' + aborted.join(','));
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});

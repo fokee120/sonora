@@ -14,28 +14,86 @@ const previewSlots = new TransferSlots(2, 8);
 // Background section-0 encodes (probe/prefix warming) get their own small
 // pool so warming a search page can never queue ahead of live playback.
 const warmSlots = new TransferSlots(2, 16);
-const sections = new Map<string, Promise<Buffer>>();
+type SectionEntry = {
+  promise: Promise<Buffer>;
+  controller: AbortController;
+  waiters: number;
+  settled: boolean;
+  keepUntil: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
+const sections = new Map<string, SectionEntry>();
+
+// Section encodes used to run to their 12s timeout no matter what: skip
+// three songs quickly and the abandoned encodes kept their transfer slots,
+// ffmpeg processes, and upstream bandwidth, queueing the song actually
+// playing behind ghosts. Entries now count waiters; an encode nobody is
+// waiting for (and whose background keep-alive has lapsed) is aborted.
+function scheduleSectionAbort(key: string, entry: SectionEntry) {
+  if (entry.settled || entry.waiters > 0) return;
+  clearTimeout(entry.timer);
+  const wait = Math.max(0, entry.keepUntil - Date.now());
+  entry.timer = setTimeout(() => {
+    if (entry.settled || entry.waiters > 0) return;
+    if (sections.get(key) === entry) sections.delete(key);
+    entry.controller.abort(new Error('Section encode abandoned'));
+  }, wait);
+  entry.timer.unref?.();
+}
 
 function section(source: ProgressiveAudioSource, number: number, frames: number, encode: typeof encodeMp3Section,
-  pool: TransferSlots = slots) {
+  options: { pool?: TransferSlots; keepMs?: number; signal?: AbortSignal } = {}) {
   const key = source.url.href + '#' + number;
-  const entry = sections.get(key) ?? (async () => {
-    const signal = AbortSignal.timeout(12_000);
-    const release = await pool.acquire(signal);
-    try {
-      const first = number * SECTION_FRAMES;
-      return await encode(source, first, Math.min(SECTION_FRAMES, frames - first), signal);
-    } finally {
-      release();
+  let entry = sections.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const pool = options.pool ?? slots;
+    const promise = (async () => {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
+      const release = await pool.acquire(signal);
+      try {
+        const first = number * SECTION_FRAMES;
+        return await encode(source, first, Math.min(SECTION_FRAMES, frames - first), signal);
+      } finally {
+        release();
+      }
+    })();
+    entry = { promise, controller, waiters: 0, settled: false, keepUntil: 0 };
+    sections.set(key, entry);
+    if (sections.size > MAX_SECTIONS) {
+      const oldestKey = sections.keys().next().value!;
+      const oldest = sections.get(oldestKey)!;
+      sections.delete(oldestKey);
+      if (!oldest.settled && oldest.waiters === 0) oldest.controller.abort(new Error('Section cache evicted'));
     }
-  })();
-  sections.delete(key);
-  sections.set(key, entry);
-  if (sections.size > MAX_SECTIONS) sections.delete(sections.keys().next().value!);
-  void entry.catch(() => {
-    if (sections.get(key) === entry) sections.delete(key);
-  });
-  return entry;
+    const current = entry;
+    void promise.then(
+      () => { current.settled = true; clearTimeout(current.timer); },
+      () => {
+        current.settled = true;
+        clearTimeout(current.timer);
+        if (sections.get(key) === current) sections.delete(key);
+      },
+    );
+  } else {
+    sections.delete(key);
+    sections.set(key, entry);
+  }
+  if (options.keepMs) entry.keepUntil = Math.max(entry.keepUntil, Date.now() + options.keepMs);
+  entry.waiters++;
+  clearTimeout(entry.timer);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    entry.waiters--;
+    scheduleSectionAbort(key, entry);
+  };
+  if (options.signal) {
+    if (options.signal.aborted) release();
+    else options.signal.addEventListener('abort', release, { once: true });
+  }
+  return { promise: entry.promise, release };
 }
 
 /**
@@ -53,7 +111,9 @@ export function warmNativeMp3Sections(source: ProgressiveAudioSource, encode: ty
   } catch {
     return;
   }
-  void section(source, 0, frames, encode, warmSlots).catch(() => {});
+  const warmed = section(source, 0, frames, encode, { pool: warmSlots, keepMs: 30_000 });
+  void warmed.promise.catch(() => {});
+  warmed.release();
 }
 
 async function* readMp3(
@@ -66,12 +126,16 @@ async function* readMp3(
     if (end >= MP3_FRAME_BYTES) {
       // Start the following sections now, not after section 0 lands: Safari
       // wants more than one section buffered before it dares to play.
-      const first = section(source, 0, info.frames, encode);
+      const first = section(source, 0, info.frames, encode, { signal });
       const totalSections = Math.ceil(info.frames / SECTION_FRAMES);
-      for (let ahead = 1; ahead <= 2 && ahead < totalSections; ahead++) {
-        void section(source, ahead, info.frames, encode).catch(() => {});
+      // Prefetch deep: upstream segment fetches are paced, so sections
+      // landing in parallel is what lets Safari's buffer fill at all.
+      for (let ahead = 1; ahead <= 4 && ahead < totalSections; ahead++) {
+        const prefetched = section(source, ahead, info.frames, encode, { keepMs: 20_000 });
+        void prefetched.promise.catch(() => {});
+        prefetched.release();
       }
-      await first;
+      try { await first.promise; } finally { first.release(); }
     }
     signal.throwIfAborted();
     yield info.header.subarray(start, end + 1);
@@ -84,11 +148,15 @@ async function* readMp3(
     // CDN range fetch plus an ffmpeg encode, and serializing them starves
     // the client buffer on a high-latency upstream.
     const totalSections = Math.ceil(info.frames / SECTION_FRAMES);
-    for (let ahead = 1; ahead <= 2 && number + ahead < totalSections
+    for (let ahead = 1; ahead <= 3 && number + ahead < totalSections
       && (number + ahead) * SECTION_BYTES <= end - MP3_FRAME_BYTES; ahead++) {
-      void section(source, number + ahead, info.frames, encode).catch(() => {});
+      const prefetched = section(source, number + ahead, info.frames, encode, { keepMs: 20_000 });
+      void prefetched.promise.catch(() => {});
+      prefetched.release();
     }
-    const bytes = await section(source, number, info.frames, encode);
+    const current = section(source, number, info.frames, encode, { signal });
+    let bytes: Buffer;
+    try { bytes = await current.promise; } finally { current.release(); }
     signal.throwIfAborted();
     const next = Math.min(end - MP3_FRAME_BYTES + 1, first + bytes.length);
     yield bytes.subarray(position - first, next - first);

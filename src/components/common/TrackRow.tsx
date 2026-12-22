@@ -24,6 +24,7 @@ import { playUiSound } from '../../lib/uiFeedback.js';
 import { useAppearance } from '../../lib/appearance.js';
 import { cancelPlaylistTrackReveal } from '../navigation/revealPlaylistTrack.js';
 import { hintResolveTrack } from '../../lib/playHints.js';
+import { audioCache } from '../../lib/offline/AudioCache.js';
 
 interface TrackRowProps {
   track: Track;
@@ -340,7 +341,7 @@ const TrackRowContent: React.FC<TrackRowProps> = ({
       onKeyDown={e => { if (!unavailable && e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); activateTrack(); } }}
       id={`track-row-${track.id}`}
       onClick={handlePlayClick}
-      onPointerDown={() => { if (!unavailable) hintResolveTrack(track); }}
+      onPointerDown={() => { if (!unavailable) { hintResolveTrack(track); audioCache.hintTrack(track); } }}
       className={`track-row group relative flex items-center gap-3 px-4 py-3 transition cursor-pointer select-none ${
         isCurrent
           ? 'bg-white/[0.07] text-white shadow-xs'

@@ -33,6 +33,7 @@ function ImmersiveScene({onClose}:{onClose:()=>void}){
  useEffect(()=>{const query=matchMedia('(min-width:760px)');const changed=()=>setWide(query.matches);query.addEventListener('change',changed);return()=>query.removeEventListener('change',changed);},[]);
  useEffect(()=>{const resize=()=>{const host=root.current?.closest('.overlay-surface') as HTMLElement|null;if(host)host.style.setProperty('--immersive-height',Math.round(Math.min(window.innerHeight,window.visualViewport?.height||window.innerHeight))+'px');};resize();window.addEventListener('resize',resize);window.visualViewport?.addEventListener('resize',resize);return()=>{window.removeEventListener('resize',resize);window.visualViewport?.removeEventListener('resize',resize);};},[]);
  const [visible,setVisible]=useState(true),[videoReady,setVideoReady]=useState(false);
+ const [videoGate,setVideoGate]=useState<string>();
  const [clip,setClip]=useState<{ trackId: string; src: string; saved?: boolean; fallback?: string } | null>(null);
  const [availableVideoTrack,setAvailableVideoTrack]=useState<string>();
  const [failedSavedVideo,setFailedSavedVideo]=useState<string>();
@@ -59,7 +60,18 @@ function ImmersiveScene({onClose}:{onClose:()=>void}){
  const reveal=()=>{setVisible(true);if(timer.current)clearTimeout(timer.current);timer.current=setTimeout(()=>{if(!keyboard.current)setVisible(false);},4000);};
  useEffect(()=>{reveal();const el=root.current;let native=false;void el?.requestFullscreen?.().then(()=>{native=true;}).catch(()=>{});const changed=()=>{if(native&&!document.fullscreenElement)onClose();};document.addEventListener('fullscreenchange',changed);return()=>{if(timer.current)clearTimeout(timer.current);document.removeEventListener('fullscreenchange',changed);if(document.fullscreenElement===el)void document.exitFullscreen().catch(()=>{});};},[]);
  useEffect(()=>{if(controls.current)controls.current.inert=!visible;},[visible]);
+ // The visual lookup + clip transcode is heavy server work (yt-dlp search,
+ // ffmpeg x264). Starting it on track change made it compete with the
+ // audio start it was supposed to decorate, so it waits until the song is
+ // actually playing, plus a breath for the buffer to fill.
  useEffect(()=>{
+   if(!p.isPlaying||!p.currentTrack)return;
+   const trackId=p.currentTrack.id;
+   const timer=setTimeout(()=>setVideoGate(trackId),1200);
+   return()=>clearTimeout(timer);
+ },[p.isPlaying,p.currentTrack?.id]);
+ useEffect(()=>{
+   if(videoGate!==p.currentTrack?.id)return;
    setClip(null);
    setVideoReady(false);
    setNeedsGesture(false);
@@ -111,7 +123,7 @@ function ImmersiveScene({onClose}:{onClose:()=>void}){
      request.abort();
      if(objectUrl)URL.revokeObjectURL(objectUrl);
    };
- },[p.currentTrack?.id,online,videoVisible,keepVideosOffline,failedSavedVideo]);
+ },[p.currentTrack?.id,online,videoVisible,keepVideosOffline,failedSavedVideo,videoGate]);
  useEffect(()=>{
    const v=video.current;
    if(!v||!source)return;
