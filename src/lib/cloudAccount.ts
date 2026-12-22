@@ -3,6 +3,7 @@ import {useSyncExternalStore} from 'react';
 import {dbService,getDB,setLibraryWriteOwner} from './db.js';
 import {mergePlaylistEdit} from './playlistSync.js';
 import {LOCAL_ONLY} from './localOnly.js';
+import {sanitizeCollections} from './librarySanitize.js';
 import {hasServerConfig,markServerSyncSuccess,noteServerProfile,noteServerSyncError,disconnectServer,subscribeServerSync} from './serverSync.js';
 type Collections=Record<string,Record<string,any>>;
 type Profile={uid:string;email?:string;displayName?:string;photoURL?:string};
@@ -151,6 +152,7 @@ async function applyRemote(remote: Collections, captured: Collections, uid: stri
   settings.get('sonora:account:preferences'),
  ]);
  const current = fromRows(values, prefs?.value);
+ remote = sanitizeCollections(remote);
  const merged = structuredClone(remote);
  for (const { collection, id, value, base } of libraryDiff(captured, current)) {
   const rows = merged[collection] ??= {};
@@ -314,7 +316,7 @@ async function adoptMergedAccount(profile:Profile,expiresAt:number){
   });
   if(!response.ok)throw Error('Couldn’t download your library from the server ('+response.status+').');
   const data=await response.json();
-  const serverCollections:Collections=data.collections||{};
+  const serverCollections:Collections=sanitizeCollections(data.collections||{});
   if(!Number.isSafeInteger(data.revision)||data.revision<0||typeof serverCollections!=='object'||Array.isArray(serverCollections)){
    throw Error('The server sent an unreadable library. Nothing on this device was changed.');
   }
@@ -332,7 +334,7 @@ async function adoptMergedAccount(profile:Profile,expiresAt:number){
   // A stash for this account only exists if an earlier switch (e.g. guest
   // boot after web-view storage purge) parked its library; union it back.
   const stashedCollections:Collections=stashed?.value?.collections||{};
-  const merged=unionMergeCollections(serverCollections,unionMergeCollections(stashedCollections,localCollections));
+  const merged=sanitizeCollections(unionMergeCollections(serverCollections,unionMergeCollections(stashedCollections,localCollections)));
   const previousOwner: string|null=ownerRecord?.value??null;
   if(previousOwner!==profile.uid){
    await settings.put({key:'cloud:local:'+(previousOwner??'guest'),value:{collections:localCollections,downloads},updatedAt:Date.now()});

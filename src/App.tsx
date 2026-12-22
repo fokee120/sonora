@@ -18,6 +18,7 @@ import { BottomPlayer } from './components/player/BottomPlayer.js';
 import { AddToPlaylistSheet } from './components/playlist/AddToPlaylistSheet.js';
 import { CreatePlaylistModal } from './components/playlist/CreatePlaylistModal.js';
 import {WeeklyRecapNotice} from './components/common/WeeklyRecapNotice.js';
+import {ErrorBoundary} from './components/common/ErrorBoundary.js';
 import { ToastHost } from './components/common/ToastHost.js';
 import { isThemeStudioPreview, useAppearance } from './lib/appearance.js';
 import { getStudioButtonAction } from './lib/themeStudio.js';
@@ -72,7 +73,7 @@ function MainAppContent() {
     return () => window.removeEventListener('keydown', shortcut);
   }, [navigate]);
   return <SpotifyShell enabled={spotify}><div className="app-shell flex flex-col overflow-hidden text-white antialiased relative" data-chat-tab={chatOpen || undefined} data-listening-hub={recapOpen || undefined} onPointerDownCapture={event => { if (event.pointerType === 'touch' && (event.target as HTMLElement).closest('button:not(:disabled)')) { try { navigator.vibrate?.(8); } catch {} } }}>
-    {serverFeatures && <ServerAccessNotice />}
+    {serverFeatures && <ErrorBoundary fallback="silent" label="presence"><ServerAccessNotice /></ErrorBoundary>}
 
     <div className="flex flex-1 min-h-0 overflow-hidden">
       {!recapOpen && <Sidebar />}
@@ -93,12 +94,12 @@ function MainAppContent() {
       </div>
     </div>
     }
-    {serverFeatures && <ListenTogetherPanel />}
+    {serverFeatures && <ErrorBoundary fallback="silent" label="listen-together"><ListenTogetherPanel /></ErrorBoundary>}
     <ToastHost />
     <WeeklyRecapNotice/>
     {playlistPickerTrack && <AddToPlaylistSheet track={playlistPickerTrack} aliases={playlistPickerAliases} isOpen onClose={() => setPlaylistPickerTrack(null)} />}
     <CreatePlaylistModal isOpen={isCreatePlaylistOpen} initialTrackId={createPlaylistInitialTrackId} onClose={closeCreatePlaylist} />
   </div></SpotifyShell>;
 }
-export default function App() { return <MotionConfig reducedMotion="user"><SignInGate><AppProvider><MainAppContent /></AppProvider></SignInGate></MotionConfig>; }
+export default function App() { return <MotionConfig reducedMotion="user"><ErrorBoundary label="app"><SignInGate><AppProvider><MainAppContent /></AppProvider></SignInGate></ErrorBoundary></MotionConfig>; }
 

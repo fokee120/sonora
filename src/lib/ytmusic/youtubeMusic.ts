@@ -27,15 +27,15 @@ export interface YtmSongDto {
 export function isYoutubeTrack(track: Track): boolean {
   return (
     track.source === 'ytmusic' ||
-    track.id.startsWith('ytm:') ||
-    track.cloudKey.startsWith('ytmusic://')
+    (track.id || '').startsWith('ytm:') ||
+    (track.cloudKey || '').startsWith('ytmusic://')
   );
 }
 
 export function youtubeVideoId(track: Track): string {
   if (track.sourceId) return track.sourceId;
-  if (track.id.startsWith('ytm:')) return track.id.slice(4);
-  if (track.cloudKey.startsWith('ytmusic://')) {
+  if ((track.id || '').startsWith('ytm:')) return track.id.slice(4);
+  if ((track.cloudKey || '').startsWith('ytmusic://')) {
     return track.cloudKey.slice('ytmusic://'.length);
   }
   return '';

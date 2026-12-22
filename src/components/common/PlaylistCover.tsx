@@ -10,8 +10,8 @@ export function PlaylistCover({ playlist, tracks, className = '', profileId }: {
     return <span className={'playlist-cover liked-songs-cover spotify-liked-icon ' + className}><Heart className="liked-playlist-heart" fill="currentColor"/></span>;
   }
   const covers:Track[]=[];
-  if(!playlist.artworkUrl){const byId=new Map(tracks.map(t=>[t.id,t]));for(const id of playlist.trackIds){const track=byId.get(id);if(track?.artworkUrl)covers.push(track);if(covers.length===4)break;}}
-  const placeholder = <><ListMusic size={36} /><span className="cover-monogram" aria-hidden="true">{playlist.title.slice(0, 1).toUpperCase()}</span></>;
+  if(!playlist.artworkUrl){const byId=new Map(tracks.map(t=>[t.id,t]));for(const id of playlist.trackIds || []){const track=byId.get(id);if(track?.artworkUrl)covers.push(track);if(covers.length===4)break;}}
+  const placeholder = <><ListMusic size={36} /><span className="cover-monogram" aria-hidden="true">{(playlist.title || (playlist as { name?: string }).name || '?').slice(0, 1).toUpperCase()}</span></>;
   return <span className={'playlist-cover ' + (covers.length >= 4 && !playlist.artworkUrl ? 'cover-mosaic ' : '') + className}>
     {playlist.artworkUrl ? (playlist.artworkUrl.startsWith('data:image/')
       ? <img src={playlist.artworkUrl} alt="" loading="lazy" decoding="async"/>

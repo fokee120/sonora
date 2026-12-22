@@ -51,7 +51,9 @@ export async function storeFollowedPlaylist(viewer: string, source: Source, snap
   const catalog = tx.objectStore('tracks');
   for (const track of snapshotTracks) {
     const existing = await catalog.get(track.id);
-    const merged = { ...existing, ...track };
+    // Undefined remote fields must not clobber local values: that made the
+    // merge differ on every refresh, retriggering sync in a loop.
+    const merged = { ...existing, ...Object.fromEntries(Object.entries(track).filter(([, v]) => v !== undefined)) };
     if (JSON.stringify(existing) !== JSON.stringify(merged)) {
       await catalog.put(merged);
       writtenTracks.push(merged);
