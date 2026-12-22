@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { TransferSlots } from '../ytmusic/transferSlots.js';
 import { cachedProgressivePrefix, rememberProgressivePrefix, resolveProgressiveAudio } from './ProgressiveAudio.js';
 import { extendAudioPrefix, indexedPrefixLength, readAudioIndexPrefix } from './AudioSegments.js';
+import { warmNativeMp3Sections } from './NativeAudio.js';
 
 const prefixSlots = new TransferSlots(4, 16);
 const MAX_PREFIX = 768 * 1024;
@@ -34,14 +35,27 @@ export async function sendAudioPrefix(req: Request, res: Response, video: string
     const cached = cachedProgressivePrefix(source);
     if (cached) {
       const length = indexedPrefixLength(cached.bytes, seconds);
-      if (length && length <= cached.bytes.length) return receipt(length, cached.expires);
+      if (length && length <= cached.bytes.length) {
+        // The source bytes are warm; make sure the encoded head is too.
+        warmNativeMp3Sections(source);
+        return receipt(length, cached.expires);
+      }
     }
 
     const index = await readAudioIndexPrefix(source, signal);
     const length = indexedPrefixLength(index, seconds);
     if (!length || length > MAX_PREFIX || length >= size) return res.sendStatus(422);
-    const prefix = await extendAudioPrefix(source, index, length, signal);
+    // Section 0 encodes ~6.4s of audio; fetching that span in this same
+    // round trip keeps the background encode below from paying a second
+    // upstream fetch for the tail of its input. The receipt still reports
+    // only the requested prefix length.
+    const warmLength = Math.min(MAX_PREFIX, indexedPrefixLength(index, 7) ?? length);
+    const prefix = await extendAudioPrefix(source, index, Math.max(length, warmLength), signal);
     const { expires } = rememberProgressivePrefix(source, prefix);
+    // Warming only the m4a head left the first play waiting on ffmpeg to
+    // encode section 0. Encode it now, in the background, from the prefix
+    // bytes just cached; the tap then starts from a ready section.
+    warmNativeMp3Sections(source);
     receipt(length, expires);
   } catch (error) {
     if (!res.destroyed) res.sendStatus((error as { status?: number }).status === 503 ? 503 : 422);

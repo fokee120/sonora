@@ -163,7 +163,7 @@ test('the encoder receives cached bytes first and reads only the exact upstream 
   }
 });
 
-test('native MP3 probes need no encoding and an unbuffered range reads only its independent sections', async () => {
+test('native MP3 probes warm section 0 in the background and ranges read only their independent sections', async () => {
   const app = express();
   const source: ProgressiveAudioSource = {
     format: 'm4a', size: 200_000, duration: 17.25, expires: Date.now() + 60_000,
@@ -185,19 +185,29 @@ test('native MP3 probes need no encoding and an unbuffered range reads only its 
     assert.equal(probe.status, 206);
     assert.equal(probe.headers.get('Content-Range'), 'bytes 0-1/' + size);
     assert.equal(Buffer.from(await probe.arrayBuffer()).toString('hex'), 'fffb');
-    assert.deepEqual(sections, []);
+    // The probe answer itself needs no frames, but it starts section 0
+    // encoding in the background so the full-file request that follows does
+    // not pay the encode serially.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(sections, [0]);
 
     const tail = await fetch(url, { headers: { Range: 'bytes=-24' } });
     assert.equal(tail.status, 206);
     assert.equal(tail.headers.get('Content-Range'), 'bytes ' + (size - 24) + '-' + (size - 1) + '/' + size);
     assert.deepEqual(Buffer.from(await tail.arrayBuffer()), Buffer.alloc(24, 2));
-    assert.deepEqual(sections, [512]);
+    assert.deepEqual(sections, [0, 512]);
 
     const boundary = 513 * 384;
     const across = await fetch(url, { headers: { Range: 'bytes=' + (boundary - 16) + '-' + (boundary + 15) } });
     assert.equal(across.status, 206);
     assert.deepEqual(Buffer.from(await across.arrayBuffer()), Buffer.concat([Buffer.alloc(16, 1), Buffer.alloc(16, 2)]));
-    assert.deepEqual(sections, [512, 256]);
+    assert.deepEqual(sections, [0, 512, 256]);
+
+    // A full playback range reuses the warmed section instead of re-encoding.
+    const full = await fetch(url, { headers: { Range: 'bytes=0-' } });
+    assert.equal(full.status, 206);
+    assert.equal((await full.arrayBuffer()).byteLength, size);
+    assert.deepEqual(sections, [0, 512, 256]);
 
     const bad = await fetch(url, { headers: { Range: 'bytes=' + size + '-' } });
     assert.equal(bad.status, 416);
@@ -383,7 +393,9 @@ test('listening previews use two cached MP3 sections and advertise the shortened
     const expected = 513*384;
     const head = await fetch(url,{method:'HEAD'});
     assert.equal(head.headers.get('content-length'),String(expected));
-    assert.deepEqual(encoded,[]);
+    // HEAD warms section 0 in the background for the clip request that follows.
+    await new Promise(resolve=>setTimeout(resolve,10));
+    assert.deepEqual(encoded,[0]);
     const response = await fetch(url);
     assert.equal(response.headers.get('cache-control'),'private, max-age=1800, no-transform');
     const clip = Buffer.from(await response.arrayBuffer());

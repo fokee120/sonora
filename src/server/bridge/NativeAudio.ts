@@ -11,13 +11,17 @@ const SECTION_BYTES = SECTION_FRAMES * MP3_FRAME_BYTES;
 const MAX_SECTIONS = 64;
 const slots = new TransferSlots(6, 24);
 const previewSlots = new TransferSlots(2, 8);
+// Background section-0 encodes (probe/prefix warming) get their own small
+// pool so warming a search page can never queue ahead of live playback.
+const warmSlots = new TransferSlots(2, 16);
 const sections = new Map<string, Promise<Buffer>>();
 
-function section(source: ProgressiveAudioSource, number: number, frames: number, encode: typeof encodeMp3Section) {
+function section(source: ProgressiveAudioSource, number: number, frames: number, encode: typeof encodeMp3Section,
+  pool: TransferSlots = slots) {
   const key = source.url.href + '#' + number;
   const entry = sections.get(key) ?? (async () => {
     const signal = AbortSignal.timeout(12_000);
-    const release = await slots.acquire(signal);
+    const release = await pool.acquire(signal);
     try {
       const first = number * SECTION_FRAMES;
       return await encode(source, first, Math.min(SECTION_FRAMES, frames - first), signal);
@@ -34,6 +38,24 @@ function section(source: ProgressiveAudioSource, number: number, frames: number,
   return entry;
 }
 
+/**
+ * Start encoding section 0 before playback asks for it. Safari probes with a
+ * two-byte range, waits for the answer, then requests the file; without this
+ * the probe pays the source lookup and the real request then pays the encode
+ * serially. Prefix warming calls this too, so a first play of a warmed track
+ * starts from a cached section instead of a cold ffmpeg run.
+ */
+export function warmNativeMp3Sections(source: ProgressiveAudioSource, encode: typeof encodeMp3Section = encodeMp3Section) {
+  if (source.format === 'mp3') return;
+  let frames: number;
+  try {
+    frames = seekableMp3Metadata(source).frames;
+  } catch {
+    return;
+  }
+  void section(source, 0, frames, encode, warmSlots).catch(() => {});
+}
+
 async function* readMp3(
   source: ProgressiveAudioSource, info: ReturnType<typeof seekableMp3Metadata>, start: number, end: number, signal: AbortSignal,
   encode: typeof encodeMp3Section,
@@ -41,7 +63,16 @@ async function* readMp3(
   if (start < MP3_FRAME_BYTES) {
     // A two-byte probe only needs metadata. A playback response must have
     // real MP3 frames ready before its 206 headers or Info frame are sent.
-    if (end >= MP3_FRAME_BYTES) await section(source, 0, info.frames, encode);
+    if (end >= MP3_FRAME_BYTES) {
+      // Start the following sections now, not after section 0 lands: Safari
+      // wants more than one section buffered before it dares to play.
+      const first = section(source, 0, info.frames, encode);
+      const totalSections = Math.ceil(info.frames / SECTION_FRAMES);
+      for (let ahead = 1; ahead <= 2 && ahead < totalSections; ahead++) {
+        void section(source, ahead, info.frames, encode).catch(() => {});
+      }
+      await first;
+    }
     signal.throwIfAborted();
     yield info.header.subarray(start, end + 1);
   }
@@ -142,6 +173,12 @@ export function nativeAudioHandler(
         if (preview) res.set('Cache-Control', 'private, max-age=1800, no-transform');
         res.locals.audioStarted?.();
       };
+      // A probe or HEAD means playback is about to start: overlap the
+      // section-0 encode with the client's turnaround instead of paying it
+      // serially on the full-file request that follows.
+      if (info && start === 0 && (req.method === 'HEAD' || end < MP3_FRAME_BYTES)) {
+        warmNativeMp3Sections(source, getMp3Section);
+      }
       if (req.method === 'HEAD') {
         headers();
         res.end();

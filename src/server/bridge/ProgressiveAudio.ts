@@ -169,7 +169,7 @@ export async function selectProgressiveAudio(
       if (settled.size === usable.length) break;
       const anySuccess = [...settled.values()].some(outcome => outcome.source);
       if (anySuccess) {
-        graceDeadline ??= Date.now() + 700;
+        graceDeadline ??= Date.now() + 250;
         const remaining = graceDeadline - Date.now();
         if (remaining <= 0) {
           const winner = [...settled.values()].filter(outcome => outcome.source)
