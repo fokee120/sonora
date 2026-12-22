@@ -41,11 +41,62 @@ function base64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
+/**
+ * Decode a data: URL locally. This must NEVER reach CapacitorHttp: iOS
+ * URLSession answers a data: task with a plain URLResponse (not
+ * HTTPURLResponse), and Capacitor 8.7.1's HttpRequestHandler does
+ * `response as! HTTPURLResponse`, which aborts the whole app
+ * (swift_dynamicCastFailure on the NSURLSession delegate queue).
+ * Synced profile pictures / playlist covers are legitimately
+ * data:image/...;base64 URLs, so connected cold start hit this
+ * deterministically. Returns null for non-data: URLs.
+ */
+export function decodeDataUrl(url: string): { contentType: string; bytes: Uint8Array } | null {
+  if (!/^data:/i.test(url)) return null;
+  const comma = url.indexOf(',');
+  if (comma < 0) throw Error('Malformed data: URL');
+  const meta = url.slice(5, comma);
+  const payload = url.slice(comma + 1);
+  const isBase64 = /;base64$/i.test(meta);
+  const contentType = (isBase64 ? meta.slice(0, -7) : meta) || 'text/plain;charset=US-ASCII';
+  const bytes = isBase64
+    ? base64ToBytes(payload.replace(/\s/g, ''))
+    : new TextEncoder().encode(decodeURIComponent(payload));
+  return { contentType, bytes };
+}
+
+function dataUrlResult<T>(url: string, responseType: HttpRequestOptions['responseType']): HttpResult<T> | null {
+  const decoded = decodeDataUrl(url);
+  if (!decoded) return null;
+  const { contentType, bytes } = decoded;
+  let payload: any;
+  if (responseType === 'blob') payload = new Blob([bytes.buffer as ArrayBuffer], { type: contentType.split(';')[0] });
+  else if (responseType === 'arraybuffer') payload = bytes.buffer;
+  else {
+    const text = new TextDecoder().decode(bytes);
+    payload = responseType === 'json' ? JSON.parse(text) : text;
+  }
+  return { status: 200, data: payload as T, headers: { 'content-type': contentType } };
+}
+
 export async function httpRequest<T = any>(options: HttpRequestOptions): Promise<HttpResult<T>> {
   const { url, method = 'GET', headers = {}, data, responseType = 'json', timeoutMs = 15000, signal } = options;
   signal?.throwIfAborted();
 
+  // data: URLs are decoded locally on every platform (see decodeDataUrl).
+  const inline = dataUrlResult<T>(url, responseType);
+  if (inline) return inline;
+
   if (isNativeTransport()) {
+    // Only http(s) may reach CapacitorHttp. Any other scheme (blob:, file:,
+    // capacitor:, relative) can produce a non-HTTP URLResponse and trip
+    // Capacitor's forced `as! HTTPURLResponse` cast, aborting the app.
+    // Reject instead so callers see an ordinary transport error.
+    let protocol = '';
+    try { protocol = new URL(url).protocol; } catch { /* relative/invalid */ }
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      throw Error('Refusing non-HTTP URL on native transport: ' + url.slice(0, 64));
+    }
     // CapacitorHttp has no cancellation; race the abort signal so callers
     // stop waiting (the native request itself finishes in the background).
     const request = CapacitorHttp.request({
